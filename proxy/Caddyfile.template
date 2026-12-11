@@ -1,0 +1,19 @@
+{
+	admin 127.0.0.1:2019
+}
+
+__PANEL_DOMAIN__ {
+	handle /api/* {
+		reverse_proxy 127.0.0.1:__API_PORT__
+	}
+	handle {
+		root * __INSTALL_DIR__/apps/web/dist
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+# La config Caddy de chaque projet vit dans son dossier
+# (data/projects/.../containerpanel.caddy). L'API ContainerPanel ajoute
+# ci-dessous, au premier démarrage, un bloc géré automatiquement avec une
+# ligne `import` par projet — ne pas éditer ce bloc à la main.

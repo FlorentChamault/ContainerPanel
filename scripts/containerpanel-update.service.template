@@ -1,0 +1,17 @@
+[Unit]
+Description=ContainerPanel — mise à jour vers la dernière version publiée
+Documentation=file://__INSTALL_DIR__/docs/updates.md
+After=network-online.target
+Wants=network-online.target
+
+# Lancé par containerpanel-update.path quand le panel écrit
+# data/update/request (bouton « Mettre à jour »), ou à la main :
+#   sudo systemctl start containerpanel-update.service
+# Tourne en root, sans sandbox : il doit arrêter/démarrer l'API, mettre à jour
+# les units et restaurer la base en cas d'échec. Le build lui-même est fait
+# sous l'utilisateur du service (voir scripts/update.sh).
+[Service]
+Type=oneshot
+Environment=CP_UNIT_PREFIX=__UNIT_PREFIX__
+ExecStart=__INSTALL_DIR__/scripts/update.sh
+TimeoutStartSec=30min

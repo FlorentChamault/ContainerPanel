@@ -1,0 +1,21 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-slate-950 font-sans text-[13px] leading-[1.45] text-slate-200 antialiased;
+  }
+  :focus-visible {
+    @apply outline-none ring-2 ring-accent/50;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse {
+    animation: none;
+  }
+}

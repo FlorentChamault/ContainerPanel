@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/
+.env
+*.local
+# Données d'exécution : projets, base SQLite, clé SSH du panel (data/ssh),
+# sauvegardes, état des mises à jour. Rien de data/ ne doit être commité.
+data/
+.DS_Store
+*.log
+*.tsbuildinfo

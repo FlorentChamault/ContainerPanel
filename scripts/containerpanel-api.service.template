@@ -1,0 +1,21 @@
+[Unit]
+Description=ContainerPanel API
+After=network.target docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+User=containerpanel
+Group=containerpanel
+WorkingDirectory=__INSTALL_DIR__/apps/api
+EnvironmentFile=__INSTALL_DIR__/.env
+ExecStart=/usr/bin/node __INSTALL_DIR__/apps/api/dist/index.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+ReadWritePaths=__INSTALL_DIR__/data /etc/caddy
+
+[Install]
+WantedBy=multi-user.target

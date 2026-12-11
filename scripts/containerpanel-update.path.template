@@ -1,0 +1,13 @@
+[Unit]
+Description=ContainerPanel — déclencheur de mise à jour (demande écrite par le panel)
+Documentation=file://__INSTALL_DIR__/docs/updates.md
+
+# Le panel (sandboxé, NoNewPrivileges) ne peut ni utiliser sudo ni démarrer
+# une unit : il écrit seulement ce fichier dans son dossier data/, et systemd
+# démarre la mise à jour. update.sh supprime le fichier dès son lancement.
+[Path]
+PathExists=__INSTALL_DIR__/data/update/request
+Unit=__UNIT_PREFIX__-update.service
+
+[Install]
+WantedBy=multi-user.target
