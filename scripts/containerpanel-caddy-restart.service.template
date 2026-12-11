@@ -1,0 +1,12 @@
+[Unit]
+Description=ContainerPanel — redémarrage de Caddy demandé depuis le panel
+
+# Lancé par containerpanel-caddy-restart.path (Admin Area > Services). Ne fait
+# qu'une chose, en root : redémarrer caddy.service. Le panel suit le résultat
+# via `systemctl show` (InvocationID, Result).
+[Service]
+Type=oneshot
+# Retiré d'abord : tant qu'il existe, la path unit relancerait ce service.
+ExecStartPre=/bin/rm -f __INSTALL_DIR__/data/caddy-restart/request
+ExecStart=/usr/bin/systemctl restart caddy.service
+TimeoutStartSec=2min

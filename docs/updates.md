@@ -28,7 +28,7 @@ Adaptez le chemin si vous avez installé ailleurs. La commande produit le même 
 2. **Récupération des tags** depuis l'origin, puis checkout du tag cible.
 3. **`pnpm install` + `pnpm build`.** Ces deux commandes tournent sous l'utilisateur du service, pendant que l'ancienne version tourne encore. Si la compilation échoue, le code précédent est remis en place et le panel n'a jamais été interrompu.
 4. **Arrêt de l'API et sauvegarde de la base.** La sauvegarde va dans `data/backups/` ; seules les 5 dernières sont gardées.
-5. **Units systemd.** Elles sont regénérées depuis les templates de la nouvelle version si ceux-ci ont changé.
+5. **Units systemd.** Elles sont regénérées depuis les templates de la nouvelle version (`scripts/containerpanel-*.template`) si ceux-ci ont changé. Les nouveaux déclencheurs (`.path`) sont activés.
 6. **Redémarrage et contrôle de santé** sur `/health`.
 7. **Retour arrière automatique.** Si la nouvelle version ne démarre pas, le code, la base et les units précédents sont restaurés, puis l'ancienne version redémarre.
 
@@ -38,6 +38,7 @@ Le déroulement est visible dans le panel. Il est aussi écrit dans `data/update
 
 - **Accès au dépôt.** L'utilisateur du service (`containerpanel`) doit pouvoir lire l'origin du dépôt. Pour un dépôt public cloné en HTTPS, il n'y a rien à faire. Pour un dépôt privé, il faut une clé de déploiement pour cet utilisateur.
 - **Déclencheur systemd.** Le bouton a besoin de `containerpanel-update.path`, installé par `scripts/install.sh`. Pour une installation antérieure, installez-le une fois à la main (voir plus bas).
+- **Après une mise à jour depuis la v0.3.1 ou avant**, lancez une fois `sudo scripts/install-units.sh` : l'ancien `update.sh` n'installe pas les déclencheurs ajoutés ensuite (redémarrage de Caddy depuis Admin Area > Services).
 
 ### Désactiver la vérification
 
@@ -50,21 +51,18 @@ UPDATE_CHECK_INTERVAL_HOURS=6    # fréquence, 6 h par défaut
 
 La vérification se résume à un `git ls-remote --tags origin`. Aucune information sur l'installation n'est envoyée.
 
-### Installer le déclencheur sur une installation existante
+### Installer les déclencheurs sur une installation existante
 
 ```bash
 cd /home/containerpanel/containerpanel   # dossier d'installation
-for unit in containerpanel-update.service containerpanel-update.path; do
-  sudo sed -e "s#__INSTALL_DIR__#$PWD#g" -e "s#__UNIT_PREFIX__#containerpanel#g" "scripts/$unit.template" | sudo tee "/etc/systemd/system/$unit" >/dev/null
-done
-sudo -u containerpanel mkdir -p data/update
-sudo systemctl daemon-reload
-sudo systemctl enable --now containerpanel-update.path
+sudo scripts/install-units.sh
 ```
+
+Le script installe toutes les units depuis `scripts/containerpanel-*.template`, active l'API et les déclencheurs (`.path`). Il retire aussi l'ancienne règle `/etc/sudoers.d/containerpanel-caddy`, devenue inutile.
 
 ## Comment c'est construit
 
-- **Le panel n'a aucun privilège supplémentaire.** Le service API tourne avec `NoNewPrivileges=true` et `ProtectSystem=strict` : il ne peut ni utiliser `sudo`, ni écrire hors de `data/`, ni démarrer une unit. Pour demander une mise à jour, il écrit seulement `data/update/request`. La path unit `containerpanel-update.path` démarre alors `containerpanel-update.service`, qui exécute `scripts/update.sh` en root. Le script supprime la demande dès son lancement.
+- **Le panel n'a aucun privilège supplémentaire.** Le service API tourne avec `NoNewPrivileges=true` et `ProtectSystem=strict` : il ne peut ni utiliser `sudo`, ni écrire hors de `data/`, ni démarrer une unit. Pour demander une mise à jour, il écrit seulement `data/update/request`. La path unit `containerpanel-update.path` démarre alors `containerpanel-update.service`, qui exécute `scripts/update.sh` en root. Le script supprime la demande dès son lancement. Le bouton « Redémarrer » de Caddy (Admin Area > Services) suit le même principe : `data/caddy-restart/request`, puis `containerpanel-caddy-restart.path` et `containerpanel-caddy-restart.service`, qui ne fait que `systemctl restart caddy`.
 - **Le panel ne peut pas modifier le script.** Le dépôt est en lecture seule pour le processus sandboxé. La configuration git (`.git/config`, donc l'URL d'origin) l'est aussi. Le panel ne choisit ni la version, ni la source : le script prend toujours le plus grand tag `vX.Y.Z` de l'origin.
 - **`update.sh` s'exécute depuis une copie temporaire.** Le checkout réécrit le fichier pendant que bash le lit.
 - **Migrations de base versionnées.** Elles vivent dans `apps/api/src/db/migrate.ts` et sont numérotées par `PRAGMA user_version`. Chaque migration tourne dans une transaction.

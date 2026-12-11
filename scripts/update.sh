@@ -214,22 +214,35 @@ restore_db() {
   chown "$SERVICE_USER:" "$DB_PATH"*
 }
 
-# Units systemd regénérées depuis les templates de la nouvelle version (les
-# anciennes sont gardées pour le retour arrière).
+# Units systemd regénérées depuis tous les templates de la nouvelle version
+# (scripts/containerpanel-*.template, comme scripts/install-units.sh). Les
+# anciennes sont gardées pour le retour arrière ; les nouvelles sont notées
+# pour être retirées en cas de retour arrière.
 UNITS_CHANGED=0
-install_unit() { # template nom
-  local template="$INSTALL_DIR/scripts/$1" target="/etc/systemd/system/$2"
-  [ -f "$template" ] || return 0
-  sed -e "s#__INSTALL_DIR__#${INSTALL_DIR}#g" -e "s#__UNIT_PREFIX__#${UNIT_PREFIX}#g" "$template" >"$TMP_UNITS/$2.new"
-  if ! cmp -s "$TMP_UNITS/$2.new" "$target"; then
-    [ -f "$target" ] && cp -p "$target" "$TMP_UNITS/$2.old"
-    install -m 644 "$TMP_UNITS/$2.new" "$target"
-    log "Unit $2 mise à jour."
+NEW_UNITS=()
+install_unit() { # chemin du template
+  local name
+  name="$(basename "$1" .template)"
+  name="$UNIT_PREFIX-${name#containerpanel-}"
+  local target="/etc/systemd/system/$name"
+  sed -e "s#__INSTALL_DIR__#${INSTALL_DIR}#g" -e "s#__UNIT_PREFIX__#${UNIT_PREFIX}#g" "$1" >"$TMP_UNITS/$name.new"
+  if ! cmp -s "$TMP_UNITS/$name.new" "$target"; then
+    if [ -f "$target" ]; then
+      cp -p "$target" "$TMP_UNITS/$name.old"
+    else
+      NEW_UNITS+=("$name")
+    fi
+    install -m 644 "$TMP_UNITS/$name.new" "$target"
+    log "Unit $name mise à jour."
     UNITS_CHANGED=1
   fi
 }
 restore_units() {
-  local old
+  local old name
+  for name in "${NEW_UNITS[@]}"; do
+    systemctl disable --now "$name" >/dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/$name"
+  done
   for old in "$TMP_UNITS"/*.old; do
     [ -f "$old" ] || continue
     install -m 644 "$old" "/etc/systemd/system/$(basename "$old" .old)"
@@ -237,10 +250,15 @@ restore_units() {
   systemctl daemon-reload
 }
 
-install_unit containerpanel-api.service.template "$UNIT_PREFIX-api.service"
-install_unit containerpanel-update.service.template "$UNIT_PREFIX-update.service"
-install_unit containerpanel-update.path.template "$UNIT_PREFIX-update.path"
+for template in "$INSTALL_DIR"/scripts/containerpanel-*.template; do
+  install_unit "$template"
+done
 [ "$UNITS_CHANGED" = 1 ] && systemctl daemon-reload
+# Nouveaux déclencheurs (.path) apportés par cette version : à activer, sinon
+# la fonction correspondante du panel reste indisponible.
+for name in "${NEW_UNITS[@]}"; do
+  case "$name" in *.path) systemctl enable --now "$name" >/dev/null 2>&1 && log "Déclencheur $name activé." ;; esac
+done
 
 # --- 5. Redémarrage + contrôle de santé --------------------------------------
 healthy() {

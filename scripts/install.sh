@@ -109,16 +109,6 @@ if ! id "$SERVICE_USER" >/dev/null 2>&1; then
 fi
 usermod -aG docker "$SERVICE_USER"
 
-# Autorise uniquement le redémarrage du service Caddy sans mot de passe —
-# utilisé par l'action "Redémarrer" de l'Admin Area (Services). Liste
-# blanche stricte côté API (voir apps/api/src/system/routes.ts) : seule la
-# commande exacte ci-dessous peut être invoquée, jamais un nom arbitraire.
-cat > /etc/sudoers.d/containerpanel-caddy <<EOF
-$SERVICE_USER ALL=(root) NOPASSWD: /usr/bin/systemctl restart caddy
-EOF
-chmod 440 /etc/sudoers.d/containerpanel-caddy
-visudo -cf /etc/sudoers.d/containerpanel-caddy >/dev/null
-
 # --- 6. Fetch ContainerPanel -------------------------------------------------
 if [ -d "$INSTALL_DIR/.git" ]; then
   log "Updating existing installation in $INSTALL_DIR..."
@@ -159,20 +149,12 @@ log "Installing dependencies and building the panel..."
 sudo -u "$SERVICE_USER" pnpm install --frozen-lockfile
 sudo -u "$SERVICE_USER" pnpm build
 
-# --- 9. systemd unit for the API --------------------------------------------
-log "Installing systemd service..."
-sed "s#__INSTALL_DIR__#${INSTALL_DIR}#g" scripts/containerpanel-api.service.template \
-  > /etc/systemd/system/containerpanel-api.service
-# Mises à jour depuis le panel : l'API (NoNewPrivileges, pas de sudo) écrit
-# data/update/request, la path unit démarre scripts/update.sh en root.
-for unit in containerpanel-update.service containerpanel-update.path; do
-  sed -e "s#__INSTALL_DIR__#${INSTALL_DIR}#g" -e "s#__UNIT_PREFIX__#containerpanel#g" "scripts/${unit}.template" > "/etc/systemd/system/${unit}"
-done
-mkdir -p data/update
-chown "${SERVICE_USER}:${SERVICE_USER}" data/update
-systemctl daemon-reload
-systemctl enable --now containerpanel-api
-systemctl enable --now containerpanel-update.path
+# --- 9. systemd units -------------------------------------------------------
+# API + déclencheurs : l'API (NoNewPrivileges, pas de sudo) dépose une demande
+# dans data/ (mise à jour, redémarrage de Caddy) et une path unit lance
+# l'action en root. Voir scripts/install-units.sh.
+log "Installing systemd units..."
+CP_INSTALL_DIR="$INSTALL_DIR" scripts/install-units.sh
 
 # --- 10. Caddyfile for the panel domain -------------------------------------
 log "Configuring Caddy for ${DOMAIN}..."

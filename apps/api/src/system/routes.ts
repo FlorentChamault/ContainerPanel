@@ -1,7 +1,5 @@
-import { execFile } from "node:child_process";
 import { statfsSync } from "node:fs";
 import os from "node:os";
-import { promisify } from "node:util";
 import { desc } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -9,16 +7,16 @@ import { requireAuth } from "../auth/guard.js";
 import { db } from "../db/client.js";
 import { events } from "../db/schema.js";
 import { readCaddyfile, writeCaddyfile } from "./caddyfile.js";
+import { CaddyRestartError, restartCaddy } from "./caddyRestart.js";
 import { getContainersSummary } from "./containers.js";
 import { getSystemHealth } from "./health.js";
 import { listAllImages, pruneDanglingImages, removeImage } from "./images.js";
 import { getSshPublicKey } from "./ssh.js";
 import { UpdateRequestError, checkForUpdates, getUpdateInfo, requestUpdate } from "./updates.js";
 
-const execFileAsync = promisify(execFile);
-
-// Liste blanche stricte : jamais de nom de service arbitraire passé à sudo.
-const RESTARTABLE_SERVICES = { caddy: "caddy" } as const;
+// Liste blanche stricte des services système redémarrables depuis le panel,
+// chacun via son propre déclencheur systemd (voir caddyRestart.ts).
+const RESTARTABLE_SERVICES = { caddy: restartCaddy } as const;
 
 const caddyfileSchema = z.object({ content: z.string().min(1) });
 
@@ -56,16 +54,14 @@ export async function systemRoutes(app: FastifyInstance) {
 
   app.post("/api/system/services/:name/restart", async (request, reply) => {
     const { name } = request.params as { name: string };
-    const unit = RESTARTABLE_SERVICES[name as keyof typeof RESTARTABLE_SERVICES];
-    if (!unit) return reply.code(404).send({ error: `Service inconnu : "${name}".` });
+    if (!Object.hasOwn(RESTARTABLE_SERVICES, name)) return reply.code(404).send({ error: `Service inconnu : "${name}".` });
     try {
-      await execFileAsync("sudo", ["-n", "systemctl", "restart", unit]);
+      await RESTARTABLE_SERVICES[name as keyof typeof RESTARTABLE_SERVICES]();
     } catch (err) {
-      return reply.code(500).send({
-        error: `Échec du redémarrage de ${unit} : ${(err as Error).message} — le compte système du panel a-t-il bien le droit sudo pour "systemctl restart ${unit}" ?`,
-      });
+      if (err instanceof CaddyRestartError) return reply.code(503).send({ error: err.message });
+      throw err;
     }
-    return { restarted: unit };
+    return { restarted: name };
   });
 
   app.get("/api/system/images", async () => {

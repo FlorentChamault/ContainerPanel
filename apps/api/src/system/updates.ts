@@ -14,7 +14,7 @@ import { events } from "../db/schema.js";
 const execFileAsync = promisify(execFile);
 
 // apps/api/{src,dist}/system/updates.{ts,js} → racine du dépôt d'installation.
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 // Même convention que scripts/update.sh (qui tourne en root et écrit ici) ;
 // <install>/data est dans les ReadWritePaths du service.
 const STATE_DIR = join(REPO_ROOT, "data", "update");
@@ -122,7 +122,7 @@ export function startUpdateChecker(log: { info: (msg: string) => void; warn: (ob
   setInterval(run, config.updateCheckIntervalMs).unref();
 }
 
-async function unitProperty(unit: string, property: string): Promise<string> {
+export async function unitProperty(unit: string, property: string): Promise<string> {
   try {
     const { stdout } = await execFileAsync("systemctl", ["show", "-p", property, "--value", unit], { timeout: 5000 });
     return stdout.trim();

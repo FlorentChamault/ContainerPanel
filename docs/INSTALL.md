@@ -36,7 +36,9 @@ Le script :
 5. Génère `.env` (secret de session aléatoire, domaine, chemins).
 6. Installe les dépendances et build l'API + le frontend (`pnpm build`).
 7. Installe et démarre le service systemd `containerpanel-api`, ainsi que
-   le déclencheur de mise à jour (`containerpanel-update.path`).
+   les déclencheurs de mise à jour et de redémarrage de Caddy
+   (`containerpanel-update.path`, `containerpanel-caddy-restart.path`) via
+   `scripts/install-units.sh`.
 8. Génère `/etc/caddy/Caddyfile` pour le domaine du panel et recharge Caddy
    (TLS automatique).
 9. Ouvre les ports 22/80/443 via `ufw` s'il est actif.
