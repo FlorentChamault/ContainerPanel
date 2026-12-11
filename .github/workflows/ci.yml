@@ -59,8 +59,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-      - name: Vulnérabilités critiques (bloquant)
-        run: pnpm audit --audit-level=critical
-      - name: Vulnérabilités hautes (avertissement)
-        continue-on-error: true
+      - name: Vulnérabilités hautes ou critiques (bloquant)
         run: pnpm audit --audit-level=high

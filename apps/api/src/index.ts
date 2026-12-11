@@ -1,6 +1,7 @@
 import cookie from "@fastify/cookie";
 import session from "@fastify/session";
 import Fastify from "fastify";
+import { z } from "zod";
 import { authRoutes } from "./auth/routes.js";
 import { config } from "./config.js";
 import { migrate } from "./db/migrate.js";
@@ -13,6 +14,10 @@ import { migrateProjectCaddyFiles } from "./proxy/migrateProjectCaddyFiles.js";
 import { syncCaddyImports } from "./proxy/sync.js";
 import { systemRoutes } from "./system/routes.js";
 import { startUpdateChecker } from "./system/updates.js";
+
+// Messages de validation Zod en français, renvoyés tels quels à l'UI. Réglage global :
+// s'applique aussi aux schémas de @containerpanel/shared (même instance de zod).
+z.config(z.locales.fr());
 
 const app = Fastify({ logger: true });
 
