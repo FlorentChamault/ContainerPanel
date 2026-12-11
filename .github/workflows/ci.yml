@@ -1,0 +1,66 @@
+# Contrôles du code et sécurité, identiques au pipeline de développement.
+# Le code est développé ailleurs et publié ici à chaque version : les
+# contributions passent par des pull requests, reportées en amont.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck, lint, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @containerpanel/shared build
+      - run: pnpm typecheck
+      - run: pnpm exec eslint . --max-warnings=0
+      - run: pnpm build
+
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -S warning scripts/*.sh
+
+  gitleaks:
+    name: Secrets (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # safe.directory : le dépôt monté appartient à l'utilisateur du runner, pas à root.
+      - run: >-
+          docker run --rm -v "$PWD:/repo"
+          -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0="*"
+          zricethezav/gitleaks:v8.30.1 git /repo --no-banner --redact -v
+
+  audit:
+    name: Audit des dépendances
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - name: Vulnérabilités critiques (bloquant)
+        run: pnpm audit --audit-level=critical
+      - name: Vulnérabilités hautes (avertissement)
+        continue-on-error: true
+        run: pnpm audit --audit-level=high

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { GridLines, TimeAxis } from "./LineChart";
 
 // Palette catégorielle : définie dans lib/chartColors, ré-exportée pour les imports existants.

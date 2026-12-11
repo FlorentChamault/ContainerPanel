@@ -79,12 +79,7 @@ sudo systemctl enable --now containerpanel-update.path
 ## Pour les mainteneurs : publier une version
 
 1. **Migrations.** Si le schéma change, ajoutez une migration à la fin de `MIGRATIONS` (`apps/api/src/db/migrate.ts`). Ne modifiez jamais une migration déjà publiée.
-2. **Numéro de version.** Montez-le dans les trois `package.json` (racine, `apps/api`, `apps/web`) ; l'API lit celui de la racine.
-3. **Tag.** Commitez sur `main`, puis taguez et poussez :
-
-   ```bash
-   git tag -a v0.2.0 -m "v0.2.0"
-   git push origin main v0.2.0
-   ```
+2. **Numéro de version.** Montez-le dans les quatre `package.json` (racine, `apps/api`, `apps/web`, `packages/shared`) ; l'API lit celui de la racine.
+3. **Tag.** La version est publiée sur `main` avec un tag annoté `vX.Y.Z`.
 
 Seuls les tags de la forme exacte `vX.Y.Z` sont proposés : un `v0.2.0-rc1` est ignoré. Les installations voient la nouvelle version à leur prochaine vérification, ou tout de suite via « Vérifier maintenant ».

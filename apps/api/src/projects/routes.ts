@@ -36,7 +36,7 @@ import {
 } from "./compose.js";
 import { containerStats } from "./docker.js";
 import { createProjectWorkspace, scaffoldServiceCode } from "./generator.js";
-import { cloneRepo, pullRepo } from "./git.js";
+import { pullRepo } from "./git.js";
 import { createNetwork, networkInfo, removeNetwork, sharedNetworkName } from "./network.js";
 import { resolveProjectDir } from "./paths.js";
 import { allocatePort, checkPortConflicts } from "./ports.js";

@@ -54,7 +54,6 @@ export default function AdminUpdates() {
       // Juste après un redémarrage (une mise à jour, par exemple), l'API n'a pas encore vérifié.
       if (first?.checkEnabled && !first.checkedAt) void check();
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

@@ -120,6 +120,8 @@ export default function ProjectDetail() {
     refreshServices();
     const interval = setInterval(refreshServices, POLL_MS);
     return () => clearInterval(interval);
+    // refreshServices est recréée à chaque rendu : l'ajouter relancerait l'intervalle en boucle.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
   useEffect(() => {
