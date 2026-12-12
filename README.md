@@ -11,10 +11,11 @@ Panel web auto-hébergé pour gérer ses projets Docker personnels (PHP, Node.js
   - Démarrer, arrêter, redémarrer, reconstruire et supprimer, service par service ou pour toute la stack.
   - Logs en direct, CPU et mémoire par service, images et volumes du projet.
 - **Domaines et HTTPS.** Chaque projet a son fichier Caddy, importé par le Caddyfile principal. La configuration est validée avant d'être appliquée à chaud, avec un certificat TLS automatique.
-- **Édition en ligne** du `.env`, du `docker-compose.yml` et de la configuration Caddy.
+- **Édition en ligne** du `.env`, du `docker-compose.yml` et de la configuration Caddy. Chaque fichier est vérifié et comparé à la version actuelle avant d'être enregistré, et les secrets du `.env` restent masqués.
+- **Sécurité.** Double authentification (TOTP), blocage après plusieurs échecs de connexion, et journal d'audit des connexions et des actions (voir [`docs/security.md`](docs/security.md)).
 - **Supervision.**
   - Tableau de bord système (CPU, mémoire, disque, réseau), historique sur 1, 6 ou 24 h, et trafic réseau par projet.
-  - Alertes par e-mail en cas de dépassement de seuil ou de service arrêté, et journal d'events.
+  - Alertes sur Discord, Slack, Telegram, ntfy ou par e-mail : seuil dépassé, service arrêté ou défaillant, sauvegarde échouée (voir [`docs/notifications.md`](docs/notifications.md)).
 - **Recherche rapide** avec ⌘K / Ctrl+K.
 - **Rebuild sans coupure.** Le panel affiche le healthcheck Docker de chaque service, et peut attendre que la nouvelle version soit saine avant de basculer le trafic (voir [`docs/healthchecks.md`](docs/healthchecks.md)).
 - **Sauvegardes chiffrées et restauration.** Bases (PostgreSQL, MySQL, MariaDB), volumes et fichiers, planifiés vers un stockage S3 ou un dossier du serveur (voir [`docs/backups.md`](docs/backups.md)).
@@ -57,8 +58,10 @@ pnpm install
 cp .env.example .env    # SESSION_SECRET (32 caractères min.), ADMIN_EMAIL, ADMIN_PASSWORD
 pnpm dev:api            # http://127.0.0.1:3000
 pnpm dev:web            # http://localhost:5173
-pnpm typecheck && pnpm build
+pnpm typecheck && pnpm test && pnpm build
 ```
+
+Les tests (Vitest) tournent avec une base SQLite en mémoire, sans Docker ni Caddy. Ceux qui vérifient un `docker-compose.yml` demandent la commande `docker compose` et sont ignorés si elle est absente.
 
 ## Licence
 

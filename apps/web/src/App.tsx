@@ -7,10 +7,11 @@ import AdminBackups from "./pages/admin/AdminBackups";
 import AdminCaddy from "./pages/admin/AdminCaddy";
 import AdminEvents from "./pages/admin/AdminEvents";
 import AdminImages from "./pages/admin/AdminImages";
+import AdminNotifications from "./pages/admin/AdminNotifications";
+import AdminSecurity from "./pages/admin/AdminSecurity";
 import AdminServices from "./pages/admin/AdminServices";
 import AdminSsh from "./pages/admin/AdminSsh";
 import AdminUpdates from "./pages/admin/AdminUpdates";
-import AdminUsers from "./pages/admin/AdminUsers";
 import AddService from "./pages/AddService";
 import Dashboard from "./pages/Dashboard";
 import Login from "./pages/Login";
@@ -44,7 +45,8 @@ export default function App() {
               <Route path="caddy" element={<AdminCaddy />} />
               <Route path="ssh" element={<AdminSsh />} />
               <Route path="backups" element={<AdminBackups />} />
-              <Route path="users" element={<AdminUsers />} />
+              <Route path="security" element={<AdminSecurity />} />
+              <Route path="notifications" element={<AdminNotifications />} />
               <Route path="updates" element={<AdminUpdates />} />
             </Route>
           </Route>

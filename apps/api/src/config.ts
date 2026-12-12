@@ -25,6 +25,9 @@ export const config = {
   // Sauvegardes : réglages et secrets des destinations, dépôt local par défaut,
   // dumps temporaires. Chemin absolu : il est monté dans les conteneurs restic.
   backupDir: resolve(process.env.BACKUP_DIR ?? join(dirname(projectsRoot), "restic")),
+  // Secrets saisis dans le panel (double authentification, webhooks) : fichiers
+  // 0600, hors de la base SQLite qui est lisible par tous.
+  secretsDir: resolve(join(dirname(projectsRoot), "secrets")),
   resticImage: process.env.RESTIC_IMAGE ?? "restic/restic:0.19.1",
   caddyAdminUrl: process.env.CADDY_ADMIN_URL ?? "http://127.0.0.1:2019",
   caddyfilePath: process.env.CADDYFILE_PATH ?? "/etc/caddy/Caddyfile",

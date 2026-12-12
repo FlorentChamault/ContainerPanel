@@ -82,6 +82,7 @@ export async function backupRoutes(app: FastifyInstance) {
 
   app.post("/api/backups/destinations", async (request, reply) => {
     const destination = newDestination(createBackupDestinationSchema.parse(request.body));
+    request.auditTarget = destination.name;
     if (destination.type === "local" && insideProjects(destination.path)) {
       throw new BackupRequestError("Le dépôt ne peut pas être dans le dossier des projets.");
     }
@@ -100,7 +101,7 @@ export async function backupRoutes(app: FastifyInstance) {
   app.patch("/api/backups/destinations/:id", async (request) => {
     const { id } = request.params as { id: string };
     const { enabled } = z.object({ enabled: z.boolean() }).parse(request.body);
-    findDestination(id);
+    request.auditTarget = findDestination(id).name;
     updateBackupConfig((c) => {
       for (const d of c.destinations) if (d.id === id) d.enabled = enabled;
     });
@@ -110,7 +111,7 @@ export async function backupRoutes(app: FastifyInstance) {
   // Oublie la destination ; les sauvegardes déjà envoyées restent dans le dépôt.
   app.delete("/api/backups/destinations/:id", async (request) => {
     const { id } = request.params as { id: string };
-    findDestination(id);
+    request.auditTarget = findDestination(id).name;
     if (isBackupBusy()) throw new BackupRequestError("Une sauvegarde ou une restauration est en cours.");
     updateBackupConfig((c) => (c.destinations = c.destinations.filter((d) => d.id !== id)));
     return getBackupOverview();
@@ -123,7 +124,8 @@ export async function backupRoutes(app: FastifyInstance) {
 
   // POST et pas GET : un secret ne doit pas finir dans un cache.
   app.post("/api/backups/destinations/:id/password", async (request, reply) => {
-    const { password } = findDestination((request.params as { id: string }).id);
+    const { name, password } = findDestination((request.params as { id: string }).id);
+    request.auditTarget = name;
     return reply.header("cache-control", "no-store").send({ password });
   });
 

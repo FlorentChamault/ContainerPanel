@@ -8,7 +8,7 @@ Quand un service a un [healthcheck Docker](https://docs.docker.com/reference/com
 | --- | --- |
 | `healthy` | Le service répond. |
 | `starting` | Le conteneur vient de démarrer, son état n'est pas encore connu. |
-| `unhealthy` | Le conteneur tourne, mais le service ne répond plus. Un évènement est créé, avec un e-mail si le SMTP est configuré. |
+| `unhealthy` | Le conteneur tourne, mais le service ne répond plus. Un évènement est créé et envoyé dans les [notifications](notifications.md). |
 
 Les services créés depuis le panel ont un healthcheck par défaut, qui vérifie que l'application écoute sur son port. Pour un projet importé, ajoutez le vôtre dans `docker-compose.yml` :
 

@@ -2,14 +2,15 @@
   "name": "containerpanel",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Self-hosted panel for managing personal Docker projects (PHP, Node.js, Static, Python)",
   "scripts": {
     "dev:api": "pnpm --filter @containerpanel/api dev",
     "dev:web": "pnpm --filter @containerpanel/web dev",
     "build": "pnpm -r build",
     "lint": "eslint .",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @containerpanel/shared build && vitest run"
   },
   "engines": {
     "node": ">=20"
@@ -20,6 +21,7 @@
     "eslint": "^9",
     "eslint-plugin-react-hooks": "^5",
     "globals": "^17.15.0",
-    "typescript-eslint": "^8.75.0"
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^4"
   }
 }

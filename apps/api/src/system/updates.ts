@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +9,7 @@ import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { currentSchemaVersion } from "../db/migrate.js";
 import { events } from "../db/schema.js";
+import { logEvent } from "../metrics/alerts.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -78,15 +78,7 @@ function notifyNewVersion(version: string): void {
   // Un seul event par version, même après des redémarrages du panel.
   const already = db.select({ id: events.id }).from(events).where(and(eq(events.level, "info"), eq(events.title, title))).get();
   if (already) return;
-  db.insert(events)
-    .values({
-      id: randomUUID(),
-      level: "info",
-      title,
-      message: `Version installée v${CURRENT_VERSION}. Mise à jour depuis Admin Area > Mises à jour.`,
-      createdAt: new Date(),
-    })
-    .run();
+  logEvent("info", title, `Version installée v${CURRENT_VERSION}. Mise à jour depuis Admin Area > Mises à jour.`);
 }
 
 export async function checkForUpdates(): Promise<void> {

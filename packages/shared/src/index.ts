@@ -477,3 +477,145 @@ export const restoreRequestSchema = z
     message: "Sélectionnez au moins un élément à restaurer.",
   });
 export type RestoreRequest = z.infer<typeof restoreRequestSchema>;
+
+// --- Connexion et double authentification (Admin Area > Sécurité) ---
+
+export const loginResultSchema = z.object({
+  // null tant que le code de double authentification n'est pas fourni.
+  email: z.string().nullable(),
+  twoFactorRequired: z.boolean(),
+});
+export type LoginResult = z.infer<typeof loginResultSchema>;
+
+export const twoFactorStatusSchema = z.object({
+  enabled: z.boolean(),
+  enabledAt: z.string().nullable(),
+  recoveryCodesLeft: z.number(),
+});
+export type TwoFactorStatus = z.infer<typeof twoFactorStatusSchema>;
+
+// Secret proposé à l'activation, jamais renvoyé ensuite.
+export const twoFactorSetupSchema = z.object({ secret: z.string(), uri: z.string() });
+export type TwoFactorSetup = z.infer<typeof twoFactorSetupSchema>;
+
+// --- Journal d'audit (Admin Area > Sécurité) ---
+
+export const auditEntrySchema = z.object({
+  id: z.number(),
+  at: z.string(),
+  // null : tentative de connexion, personne n'est encore identifié.
+  actor: z.string().nullable(),
+  ip: z.string(),
+  label: z.string(),
+  target: z.string().nullable(),
+  ok: z.boolean(),
+  status: z.number(),
+});
+export type AuditEntry = z.infer<typeof auditEntrySchema>;
+
+export const auditPageSchema = z.object({
+  entries: z.array(auditEntrySchema),
+  // À passer dans `before` pour la page suivante ; null = fin du journal.
+  next: z.number().nullable(),
+});
+export type AuditPage = z.infer<typeof auditPageSchema>;
+
+// --- Fichiers édités dans le panel (.env, docker-compose.yml, Caddy) ---
+
+// Remplace une valeur du .env que le serveur n'a pas envoyée. Laissée telle
+// quelle à l'enregistrement, elle garde la valeur du fichier.
+export const MASKED_VALUE = "••••••••";
+
+export const editedFileSchema = z.object({
+  content: z.string(),
+  // Empreinte du fichier sur disque : l'enregistrement est refusé s'il a changé
+  // entre-temps (git pull, autre onglet…).
+  version: z.string(),
+});
+export type EditedFile = z.infer<typeof editedFileSchema>;
+
+export const saveFileSchema = z.object({ content: z.string().max(1_000_000), version: z.string().min(1) });
+export type SaveFileInput = z.infer<typeof saveFileSchema>;
+
+export const fileCheckSchema = z.object({
+  // null = valide.
+  error: z.string().nullable(),
+  warnings: z.array(z.string()),
+});
+export type FileCheck = z.infer<typeof fileCheckSchema>;
+
+// --- Notifications (Admin Area > Notifications) ---
+
+export const eventLevelSchema = eventSchema.shape.level;
+export type EventLevel = z.infer<typeof eventLevelSchema>;
+
+const channelNameSchema = z.string().trim().min(1).max(64);
+
+export const createNotificationChannelSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("discord"),
+    name: channelNameSchema,
+    minLevel: eventLevelSchema,
+    url: z
+      .string()
+      .trim()
+      .regex(
+        /^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/,
+        "URL invalide : attendu https://discord.com/api/webhooks/…",
+      ),
+  }),
+  z.object({
+    type: z.literal("slack"),
+    name: channelNameSchema,
+    minLevel: eventLevelSchema,
+    url: z
+      .string()
+      .trim()
+      .regex(/^https:\/\/hooks\.slack(?:-gov)?\.com\/[\w/-]+$/, "URL invalide : attendu https://hooks.slack.com/services/…"),
+  }),
+  z.object({
+    type: z.literal("telegram"),
+    name: channelNameSchema,
+    minLevel: eventLevelSchema,
+    botToken: z.string().trim().regex(/^\d+:[\w-]{30,}$/, "Jeton de bot invalide : attendu 123456789:ABC…"),
+    chatId: z.string().trim().regex(/^(?:-?\d+|@\w{5,})$/, "Identifiant de conversation invalide : un nombre, ou @nom_du_canal."),
+  }),
+  z.object({
+    type: z.literal("ntfy"),
+    name: channelNameSchema,
+    minLevel: eventLevelSchema,
+    url: z
+      .string()
+      .trim()
+      .regex(/^https?:\/\/[^\s/?#@]+(?:\/[^\s/?#]+)*\/[\w-]{1,64}$/, "URL invalide : attendu https://ntfy.sh/mon-sujet"),
+    token: z.string().trim().regex(/^[\w-]+$/, "Jeton d'accès invalide.").max(256).optional(),
+  }),
+]);
+export type CreateNotificationChannelInput = z.infer<typeof createNotificationChannelSchema>;
+export type NotificationChannelType = CreateNotificationChannelInput["type"];
+
+export const updateNotificationChannelSchema = z.object({
+  enabled: z.boolean().optional(),
+  minLevel: eventLevelSchema.optional(),
+});
+export type UpdateNotificationChannelInput = z.infer<typeof updateNotificationChannelSchema>;
+
+// Vue publique d'un canal : ni URL complète, ni jeton.
+export const notificationChannelSchema = z.object({
+  id: z.string(),
+  type: z.enum(["discord", "slack", "telegram", "ntfy"]),
+  name: z.string(),
+  enabled: z.boolean(),
+  minLevel: eventLevelSchema,
+  target: z.string(),
+  // Dernier envoi depuis le démarrage du panel.
+  lastDelivery: z.object({ at: z.string(), error: z.string().nullable() }).nullable(),
+});
+export type NotificationChannel = z.infer<typeof notificationChannelSchema>;
+
+export const notificationOverviewSchema = z.object({
+  channels: z.array(notificationChannelSchema),
+  // Adresse qui reçoit les alertes par e-mail (SMTP du .env), null = désactivé.
+  emailTo: z.string().nullable(),
+});
+export type NotificationOverview = z.infer<typeof notificationOverviewSchema>;

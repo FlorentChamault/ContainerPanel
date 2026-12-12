@@ -91,3 +91,15 @@ export const projectBackupSettings = sqliteTable("project_backup_settings", {
   enabled: integer("enabled", { mode: "boolean" }).notNull(),
   excludedVolumes: text("excluded_volumes", { mode: "json" }).$type<string[]>().notNull(),
 });
+
+// Journal d'audit : qui a fait quoi, depuis quelle adresse (voir audit/log.ts).
+export const auditLog = sqliteTable("audit_log", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  at: integer("at", { mode: "timestamp" }).notNull(),
+  actor: text("actor"),
+  ip: text("ip").notNull(),
+  label: text("label").notNull(),
+  target: text("target"),
+  ok: integer("ok", { mode: "boolean" }).notNull(),
+  status: integer("status").notNull(),
+});

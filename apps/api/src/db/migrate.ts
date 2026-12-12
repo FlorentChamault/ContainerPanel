@@ -159,6 +159,25 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 4,
+    name: "journal d'audit",
+    up(db) {
+      db.exec(`
+        CREATE TABLE audit_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          at INTEGER NOT NULL,
+          actor TEXT,
+          ip TEXT NOT NULL,
+          label TEXT NOT NULL,
+          target TEXT,
+          ok INTEGER NOT NULL,
+          status INTEGER NOT NULL
+        )
+      `);
+      db.exec("CREATE INDEX audit_log_at ON audit_log(at)");
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

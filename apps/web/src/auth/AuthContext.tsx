@@ -1,10 +1,13 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import type { LoginResult } from "@containerpanel/shared";
 import { api } from "../lib/api";
 
 interface AuthState {
   email: string | null;
   loading: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  // true = mot de passe accepté, code de double authentification attendu.
+  login: (email: string, password: string) => Promise<boolean>;
+  submitCode: (code: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -23,7 +26,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   async function login(loginEmail: string, password: string) {
-    const res = await api.post<{ email: string }>("/api/auth/login", { email: loginEmail, password });
+    const res = await api.post<LoginResult>("/api/auth/login", { email: loginEmail, password });
+    setEmail(res.email);
+    return res.twoFactorRequired;
+  }
+
+  async function submitCode(code: string) {
+    const res = await api.post<LoginResult>("/api/auth/login/code", { code });
     setEmail(res.email);
   }
 
@@ -32,7 +41,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setEmail(null);
   }
 
-  return <AuthContext.Provider value={{ email, loading, login, logout }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ email, loading, login, submitCode, logout }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth(): AuthState {

@@ -2,7 +2,7 @@ import { statfsSync } from "node:fs";
 import os from "node:os";
 import { desc } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { z } from "zod";
+import { saveFileSchema } from "@containerpanel/shared";
 import { requireAuth } from "../auth/guard.js";
 import { isBackupBusy } from "../backups/jobs.js";
 import { db } from "../db/client.js";
@@ -10,6 +10,7 @@ import { events } from "../db/schema.js";
 import { readCaddyfile, writeCaddyfile } from "./caddyfile.js";
 import { CaddyRestartError, caddyRestartStatus, requestCaddyRestart } from "./caddyRestart.js";
 import { isDeploying } from "../projects/deploymentState.js";
+import { FILE_CHANGED, editedFile, fileVersion } from "../projects/fileVersion.js";
 import { getContainersSummary } from "./containers.js";
 import { getSystemHealth } from "./health.js";
 import { listAllImages, pruneDanglingImages, removeImage } from "./images.js";
@@ -28,8 +29,6 @@ function restartableService(name: string) {
     : null;
 }
 
-const caddyfileSchema = z.object({ content: z.string().min(1) });
-
 export async function systemRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
 
@@ -39,23 +38,26 @@ export async function systemRoutes(app: FastifyInstance) {
 
   app.get("/api/system/caddyfile", async (request, reply) => {
     try {
-      return { content: readCaddyfile() };
+      return editedFile(readCaddyfile());
     } catch (err) {
       return reply.code(500).send({ error: `Impossible de lire le Caddyfile : ${(err as Error).message}` });
     }
   });
 
   app.put("/api/system/caddyfile", async (request, reply) => {
-    const parsed = caddyfileSchema.safeParse(request.body);
+    const parsed = saveFileSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Requête invalide." });
     }
+    if (!parsed.data.content.trim()) return reply.code(400).send({ error: "Le Caddyfile ne peut pas être vide." });
+    if (fileVersion(readCaddyfile()) !== parsed.data.version) return reply.code(409).send(FILE_CHANGED);
     try {
       await writeCaddyfile(parsed.data.content);
     } catch (err) {
       return reply.code(400).send({ error: (err as Error).message });
     }
-    return { content: parsed.data.content };
+    // Relu : le bloc des imports a pu être régénéré.
+    return editedFile(readCaddyfile());
   });
 
   app.get("/api/system/events", async () => {

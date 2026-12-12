@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -8,7 +8,7 @@ import { dockerEnv } from "./dockerEnv.js";
 
 const execFileAsync = promisify(execFile);
 
-function execDocker(args: string[], options?: { cwd?: string }) {
+export function execDocker(args: string[], options?: { cwd?: string }) {
   return execFileAsync("docker", args, { ...options, env: dockerEnv });
 }
 
@@ -58,19 +58,18 @@ export function readComposeFileRaw(projectDir: string): string {
   return composeFileExists(projectDir) ? readFileSync(composePath(projectDir), "utf-8") : "";
 }
 
-// Écrit le YAML brut tel quel (édition manuelle depuis Settings) après
-// validation via `docker compose config` — restaure l'ancien contenu et lève
-// si le nouveau YAML est invalide, pour ne jamais laisser un compose cassé
-// sur disque.
+// Écrit le YAML brut tel quel (édition manuelle depuis Settings). Déjà vérifié
+// à part (validate.ts), puis revalidé une fois en place, avec les vrais fichiers
+// du projet : en cas d'échec l'ancien contenu est remis.
 export async function writeComposeFileRaw(projectDir: string, content: string): Promise<void> {
-  const previous = readComposeFileRaw(projectDir);
+  const previous = composeFileExists(projectDir) ? readComposeFileRaw(projectDir) : null;
   writeFileSync(composePath(projectDir), content);
   try {
     await execDocker(["compose", "config", "--quiet"], { cwd: projectDir });
   } catch (err) {
-    if (previous) writeFileSync(composePath(projectDir), previous);
-    else writeFileSync(composePath(projectDir), "");
-    throw new Error(`docker-compose.yml invalide : ${(err as Error).message}`);
+    if (previous === null) rmSync(composePath(projectDir), { force: true });
+    else writeFileSync(composePath(projectDir), previous);
+    throw err;
   }
 }
 

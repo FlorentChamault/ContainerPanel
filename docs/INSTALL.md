@@ -49,6 +49,8 @@ Le script :
    `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
 2. Redémarrer le service : `systemctl restart containerpanel-api`.
 3. Accéder au dashboard sur `https://<PANEL_DOMAIN>/`.
+4. Activer la double authentification dans **Admin Area > Sécurité** : le panel
+   donne un accès complet au serveur (voir [`docs/security.md`](security.md)).
 
 ## Commandes utiles
 

@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { BackupDestination, BackupSettings, CreateBackupDestinationInput } from "@containerpanel/shared";
 import { config } from "../config.js";
+import { readSecretFile, writeSecretFile } from "../secretFile.js";
 
 // Réglages globaux et destinations dans un fichier 0600 plutôt qu'en DB : il
 // contient des secrets (clés S3, mots de passe des dépôts) et le fichier SQLite
@@ -60,24 +61,14 @@ const DEFAULT_CONFIG: BackupConfig = {
 };
 
 export function readBackupConfig(): BackupConfig {
-  if (!existsSync(CONFIG_FILE)) return structuredClone(DEFAULT_CONFIG);
-  return { ...structuredClone(DEFAULT_CONFIG), ...(JSON.parse(readFileSync(CONFIG_FILE, "utf-8")) as BackupConfig) };
-}
-
-function writeBackupConfig(value: BackupConfig): void {
-  mkdirSync(config.backupDir, { recursive: true, mode: 0o700 });
-  // Le dossier peut déjà exister avec des droits plus larges.
-  chmodSync(config.backupDir, 0o700);
-  const tmp = `${CONFIG_FILE}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, CONFIG_FILE);
+  return { ...structuredClone(DEFAULT_CONFIG), ...readSecretFile<BackupConfig>(CONFIG_FILE) };
 }
 
 // Lecture-modification-écriture synchrone : pas d'entrelacement possible.
 export function updateBackupConfig(change: (value: BackupConfig) => void): void {
   const value = readBackupConfig();
   change(value);
-  writeBackupConfig(value);
+  writeSecretFile(CONFIG_FILE, value);
 }
 
 export function newDestination(input: CreateBackupDestinationInput): Destination {

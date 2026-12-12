@@ -3,9 +3,13 @@ import nodemailer from "nodemailer";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { events } from "../db/schema.js";
+import { notifyChannels } from "../notifications/channels.js";
 
+// Enregistre l'évènement et le pousse sur les canaux (Discord, Telegram…) dont
+// le niveau correspond. L'e-mail, lui, est réservé aux alertes (alertByEmail).
 export function logEvent(level: "warning" | "critical" | "info", title: string, message: string): void {
   db.insert(events).values({ id: randomUUID(), level, title, message, createdAt: new Date() }).run();
+  notifyChannels(level, title, message);
 }
 
 let transporter: ReturnType<typeof nodemailer.createTransport> | null = null;
@@ -23,12 +27,9 @@ function getTransporter() {
   return transporter;
 }
 
-async function sendAlertEmail(subject: string, text: string, log: { warn: (obj: unknown, msg: string) => void }) {
+export async function alertByEmail(subject: string, text: string, log: { warn: (obj: unknown, msg: string) => void }) {
   const t = getTransporter();
-  if (!t) {
-    log.warn({ subject, text }, "alerte déclenchée mais SMTP non configuré (SMTP_HOST/ALERT_EMAIL_TO) — email non envoyé");
-    return;
-  }
+  if (!t) return;
   try {
     await t.sendMail({
       from: config.smtpFrom || config.smtpUser,
@@ -46,6 +47,11 @@ async function sendAlertEmail(subject: string, text: string, log: { warn: (obj: 
 // ne change pas, pour éviter le spam.
 const activeAlerts = new Set<string>();
 
+// Un seuil système doit être franchi (ou quitté) à chacune de ces mesures
+// consécutives : un build qui occupe le CPU 30 secondes n'est pas une alerte.
+const CONFIRM_SAMPLES = 5;
+const pendingSamples = new Map<string, number>();
+
 export async function evaluateThreshold(
   key: string,
   label: string,
@@ -55,17 +61,27 @@ export async function evaluateThreshold(
 ): Promise<void> {
   const isAlerting = value >= threshold;
   const wasAlerting = activeAlerts.has(key);
+  if (isAlerting === wasAlerting) {
+    pendingSamples.delete(key);
+    return;
+  }
+  const samples = (pendingSamples.get(key) ?? 0) + 1;
+  if (samples < CONFIRM_SAMPLES) {
+    pendingSamples.set(key, samples);
+    return;
+  }
+  pendingSamples.delete(key);
 
-  if (isAlerting && !wasAlerting) {
+  if (isAlerting) {
     activeAlerts.add(key);
     const message = `${label} est à ${value.toFixed(1)}% (seuil : ${threshold}%).`;
     logEvent("warning", `${label} au-dessus du seuil`, message);
-    await sendAlertEmail(`${label} au-dessus du seuil`, message, log);
-  } else if (!isAlerting && wasAlerting) {
+    await alertByEmail(`${label} au-dessus du seuil`, message, log);
+  } else {
     activeAlerts.delete(key);
     const message = `${label} est repassé sous ${threshold}% (${value.toFixed(1)}%).`;
     logEvent("info", `${label} revenu à la normale`, message);
-    await sendAlertEmail(`${label} revenu à la normale`, message, log);
+    await alertByEmail(`${label} revenu à la normale`, message, log);
   }
 }
 
@@ -80,7 +96,7 @@ export async function notifyServiceDown(
   const title = `Service arrêté : ${projectName}/${serviceName}`;
   const message = `Le service "${serviceName}" du projet "${projectName}" s'est arrêté de façon inattendue.`;
   logEvent("critical", title, message);
-  await sendAlertEmail(title, message, log);
+  await alertByEmail(title, message, log);
 }
 
 export function clearServiceDownAlert(projectName: string, serviceName: string): void {
@@ -110,7 +126,7 @@ export async function notifyServiceHealth(
   const title = `Service défaillant : ${projectName}/${serviceName}`;
   const message = `Le conteneur du service "${serviceName}" (projet "${projectName}") tourne, mais son healthcheck échoue.`;
   logEvent("critical", title, message);
-  await sendAlertEmail(title, message, log);
+  await alertByEmail(title, message, log);
 }
 
 export async function notifyBackupProblem(
@@ -120,5 +136,5 @@ export async function notifyBackupProblem(
   log: { warn: (obj: unknown, msg: string) => void },
 ): Promise<void> {
   logEvent(level, title, message);
-  await sendAlertEmail(title, message, log);
+  await alertByEmail(title, message, log);
 }

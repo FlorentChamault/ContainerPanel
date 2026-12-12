@@ -5,7 +5,14 @@ import { dirname, join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { DEFAULT_APP_PORT, createProjectSchema, createServiceSchema, updateProjectSchema, wordpressWizardSchema } from "@containerpanel/shared";
+import {
+  DEFAULT_APP_PORT,
+  createProjectSchema,
+  createServiceSchema,
+  saveFileSchema,
+  updateProjectSchema,
+  wordpressWizardSchema,
+} from "@containerpanel/shared";
 import { requireAuth } from "../auth/guard.js";
 import { db } from "../db/client.js";
 import { projectBackupSettings, projects, serviceSettings } from "../db/schema.js";
@@ -46,6 +53,8 @@ import {
   usesRollover,
 } from "./deployments.js";
 import { containerStats } from "./docker.js";
+import { maskEnv, unmaskEnv } from "./envFile.js";
+import { FILE_CHANGED, editedFile, fileVersion } from "./fileVersion.js";
 import { createProjectWorkspace, scaffoldServiceCode } from "./generator.js";
 import { pullRepo } from "./git.js";
 import { createNetwork, networkInfo, removeNetwork, sharedNetworkName } from "./network.js";
@@ -54,6 +63,7 @@ import { allocatePort, checkPortConflicts } from "./ports.js";
 import { buildServiceDefinition } from "./serviceTemplates.js";
 import { uniqueSlug } from "./slug.js";
 import { provisionWordPress } from "./templates/wordpress.js";
+import { checkProjectFiles, composeError } from "./validate.js";
 
 function hasChildren(projectId: string): boolean {
   return Boolean(db.select({ id: projects.id }).from(projects).where(eq(projects.parentId, projectId)).get());
@@ -99,6 +109,24 @@ function withCaddyConfig<T extends { slug: string; parentId: string | null }>(pr
   return { ...project, caddyConfig: readProjectCaddyfile(resolveProjectDir(project)) || null };
 }
 
+function readEnvFile(dir: string): string {
+  const path = join(dir, ".env");
+  return existsSync(path) ? readFileSync(path, "utf-8") : "";
+}
+
+// .env reçu de l'éditeur, où les valeurs non affichées sont encore masquées.
+function unmaskDraft(dir: string, body: unknown): { content: string; onDisk: string } | { error: string; status: 400 | 409 } {
+  const parsed = saveFileSchema.safeParse(body);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Requête invalide.", status: 400 };
+  const onDisk = readEnvFile(dir);
+  if (fileVersion(onDisk) !== parsed.data.version) return { ...FILE_CHANGED, status: 409 };
+  try {
+    return { content: unmaskEnv(parsed.data.content, onDisk), onDisk };
+  } catch (err) {
+    return { error: (err as Error).message, status: 400 };
+  }
+}
+
 export async function projectRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
 
@@ -122,6 +150,7 @@ export async function projectRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Requête invalide." });
     }
     const { name, repoUrl, parentId, isGroup } = parsed.data;
+    request.auditTarget = name;
 
     let parentSlug: string | null = null;
     if (parentId) {
@@ -155,6 +184,7 @@ export async function projectRoutes(app: FastifyInstance) {
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Requête invalide." });
     }
+    request.auditTarget = parsed.data.siteName;
     try {
       return reply.code(201).send(await provisionWordPress(parsed.data));
     } catch (err) {
@@ -329,30 +359,52 @@ export async function projectRoutes(app: FastifyInstance) {
 
   // --- Fichier .env du projet ------------------------------------------
 
+  // Toujours masqué ; les vraies valeurs ne sortent que par /env/reveal, qui
+  // laisse une trace dans le journal d'audit.
   app.get("/api/projects/:id/env", async (request, reply) => {
     const { id } = request.params as { id: string };
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
-    const envPath = join(resolveProjectDir(project), ".env");
-    return { content: existsSync(envPath) ? readFileSync(envPath, "utf-8") : "" };
+    const onDisk = readEnvFile(resolveProjectDir(project));
+    return editedFile(maskEnv(onDisk), onDisk);
+  });
+
+  // Prend le texte en cours d'édition et le renvoie avec ses vraies valeurs.
+  app.post("/api/projects/:id/env/reveal", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const project = db.select().from(projects).where(eq(projects.id, id)).get();
+    if (!project) return reply.code(404).send({ error: "Projet introuvable." });
+    const draft = unmaskDraft(resolveProjectDir(project), request.body);
+    if ("error" in draft) return reply.code(draft.status).send({ error: draft.error });
+    return reply.header("cache-control", "no-store").send(editedFile(draft.content, draft.onDisk));
+  });
+
+  app.post("/api/projects/:id/env/check", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const project = db.select().from(projects).where(eq(projects.id, id)).get();
+    if (!project) return reply.code(404).send({ error: "Projet introuvable." });
+    const dir = resolveProjectDir(project);
+    const draft = unmaskDraft(dir, request.body);
+    if ("error" in draft) return reply.code(draft.status).send({ error: draft.error });
+    return checkProjectFiles(dir, { env: draft.content });
   });
 
   app.put("/api/projects/:id/env", async (request, reply) => {
     const { id } = request.params as { id: string };
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
-
-    const parsed = z.object({ content: z.string() }).safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Requête invalide." });
-    }
+    const dir = resolveProjectDir(project);
+    const draft = unmaskDraft(dir, request.body);
+    if ("error" in draft) return reply.code(draft.status).send({ error: draft.error });
+    const { error } = await checkProjectFiles(dir, { env: draft.content });
+    if (error) return reply.code(400).send({ error });
 
     try {
-      writeFileSync(join(resolveProjectDir(project), ".env"), parsed.data.content);
+      writeFileSync(join(dir, ".env"), draft.content);
     } catch (err) {
       return reply.code(500).send({ error: `Échec de l'écriture du .env : ${(err as Error).message}` });
     }
-    return { content: parsed.data.content };
+    return editedFile(maskEnv(draft.content), draft.content);
   });
 
   // --- docker-compose.yml brut (édition directe depuis Settings) -------
@@ -361,7 +413,16 @@ export async function projectRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
-    return { content: readComposeFileRaw(resolveProjectDir(project)) };
+    return editedFile(readComposeFileRaw(resolveProjectDir(project)));
+  });
+
+  app.post("/api/projects/:id/compose-file/check", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const project = db.select().from(projects).where(eq(projects.id, id)).get();
+    if (!project) return reply.code(404).send({ error: "Projet introuvable." });
+    const parsed = saveFileSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Requête invalide." });
+    return checkProjectFiles(resolveProjectDir(project), { compose: parsed.data.content });
   });
 
   app.put("/api/projects/:id/compose-file", async (request, reply) => {
@@ -369,17 +430,22 @@ export async function projectRoutes(app: FastifyInstance) {
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
 
-    const parsed = z.object({ content: z.string() }).safeParse(request.body);
+    const parsed = saveFileSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Requête invalide." });
     }
+    const dir = resolveProjectDir(project);
+    const { content, version } = parsed.data;
+    if (fileVersion(readComposeFileRaw(dir)) !== version) return reply.code(409).send(FILE_CHANGED);
+    const { error } = await checkProjectFiles(dir, { compose: content });
+    if (error) return reply.code(400).send({ error });
 
     try {
-      await writeComposeFileRaw(resolveProjectDir(project), parsed.data.content);
+      await writeComposeFileRaw(dir, content);
     } catch (err) {
-      return reply.code(400).send({ error: (err as Error).message });
+      return reply.code(400).send({ error: composeError((err as { stderr?: string }).stderr ?? (err as Error).message) });
     }
-    return { content: parsed.data.content };
+    return editedFile(content);
   });
 
   // --- Volumes déclarés (introspection, pas de gestion en DB) -----------
@@ -418,7 +484,7 @@ export async function projectRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
-    return { content: readProjectCaddyfile(resolveProjectDir(project)) };
+    return editedFile(readProjectCaddyfile(resolveProjectDir(project)));
   });
 
   app.put("/api/projects/:id/caddy", async (request, reply) => {
@@ -426,17 +492,19 @@ export async function projectRoutes(app: FastifyInstance) {
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
 
-    const parsed = z.object({ content: z.string() }).safeParse(request.body);
+    const parsed = saveFileSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Requête invalide." });
     }
 
+    const dir = resolveProjectDir(project);
+    if (fileVersion(readProjectCaddyfile(dir)) !== parsed.data.version) return reply.code(409).send(FILE_CHANGED);
     try {
-      await saveProjectCaddyfile(resolveProjectDir(project), parsed.data.content);
+      await saveProjectCaddyfile(dir, parsed.data.content);
     } catch (err) {
       return reply.code(400).send({ error: (err as Error).message });
     }
-    return { content: parsed.data.content };
+    return editedFile(parsed.data.content);
   });
 
   // --- Réseau Docker partagé (projets de regroupement) ------------------
@@ -511,6 +579,7 @@ export async function projectRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Requête invalide." });
     }
     const { name, type, version, repoUrl } = parsed.data;
+    request.auditTarget = `${project.name} / ${name}`;
     const appPort = parsed.data.appPort ?? DEFAULT_APP_PORT[type];
     const path = parsed.data.path ?? `services/${name}`;
     const dir = resolveProjectDir(project);

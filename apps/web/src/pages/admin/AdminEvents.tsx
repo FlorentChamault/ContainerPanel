@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import type { Event } from "@containerpanel/shared";
 import { EmptyState, Loading, PageHeader, Panel, Segmented } from "../../components/ui";
 import { api } from "../../lib/api";
@@ -54,8 +55,12 @@ export default function AdminEvents() {
       <PageHeader title="Events" />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <p className="max-w-2xl text-xs text-slate-400">
-          Seuils système franchis (CPU/mémoire/disque) et services tombés/revenus — les mêmes transitions qui déclenchent
-          une alerte email si le SMTP est configuré.
+          Seuils système franchis (CPU/mémoire/disque), services tombés/revenus, sauvegardes et connexions suspectes. Pour les
+          recevoir sur votre téléphone :{" "}
+          <Link to="/admin/notifications" className="text-accent hover:underline">
+            Notifications
+          </Link>
+          .
         </p>
         <Segmented options={FILTERS} value={filter} onChange={setFilter} ariaLabel="Filtrer par niveau" />
       </div>

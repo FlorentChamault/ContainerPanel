@@ -254,6 +254,7 @@ export async function backupPanel(destinations: Destination[], trigger: "schedul
     for (const [source, name] of optional) if (existsSync(source)) copyFileSync(source, join(staging, name));
     const ssh = join(dirname(config.databasePath), "ssh");
     if (existsSync(ssh)) cpSync(ssh, join(staging, "ssh"), { recursive: true });
+    if (existsSync(config.secretsDir)) cpSync(config.secretsDir, join(staging, "secrets"), { recursive: true });
     return await sendToDestinations(
       destinations,
       {
