@@ -4,7 +4,7 @@ import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { events } from "../db/schema.js";
 
-function logEvent(level: "warning" | "critical" | "info", title: string, message: string): void {
+export function logEvent(level: "warning" | "critical" | "info", title: string, message: string): void {
   db.insert(events).values({ id: randomUUID(), level, title, message, createdAt: new Date() }).run();
 }
 
@@ -88,6 +88,29 @@ export function clearServiceDownAlert(projectName: string, serviceName: string):
   if (!activeAlerts.has(key)) return;
   activeAlerts.delete(key);
   logEvent("info", `Service revenu : ${projectName}/${serviceName}`, `Le service "${serviceName}" est de nouveau actif.`);
+}
+
+// Comme notifyServiceDown : une alerte au passage en unhealthy, un évènement au
+// retour, rien entre les deux.
+export async function notifyServiceHealth(
+  projectName: string,
+  serviceName: string,
+  healthy: boolean,
+  log: { warn: (obj: unknown, msg: string) => void },
+): Promise<void> {
+  const key = `service-unhealthy:${projectName}:${serviceName}`;
+  if (healthy) {
+    if (activeAlerts.delete(key)) {
+      logEvent("info", `Service de nouveau sain : ${projectName}/${serviceName}`, `Le healthcheck de "${serviceName}" réussit de nouveau.`);
+    }
+    return;
+  }
+  if (activeAlerts.has(key)) return;
+  activeAlerts.add(key);
+  const title = `Service défaillant : ${projectName}/${serviceName}`;
+  const message = `Le conteneur du service "${serviceName}" (projet "${projectName}") tourne, mais son healthcheck échoue.`;
+  logEvent("critical", title, message);
+  await sendAlertEmail(title, message, log);
 }
 
 export async function notifyBackupProblem(

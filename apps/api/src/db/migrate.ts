@@ -145,6 +145,20 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 3,
+    name: "réglages par service",
+    up(db) {
+      db.exec(`
+        CREATE TABLE service_settings (
+          project_id TEXT NOT NULL,
+          service_name TEXT NOT NULL,
+          zero_downtime INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (project_id, service_name)
+        )
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

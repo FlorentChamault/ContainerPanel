@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, real } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, real, primaryKey } from "drizzle-orm/sqlite-core";
 
 // Un projet est un simple espace de travail (dossier + éventuel docker-compose.yml).
 // Le compose file fait foi pour les services qu'il contient (image, ports, volumes...) ;
@@ -53,6 +53,18 @@ export const serviceMetrics = sqliteTable("service_metrics", {
   netRxBps: real("net_rx_bps").notNull().default(0),
   netTxBps: real("net_tx_bps").notNull().default(0),
 });
+
+// Réglages par service que le docker-compose.yml ne peut pas porter. Pas de
+// ligne = valeurs par défaut.
+export const serviceSettings = sqliteTable(
+  "service_settings",
+  {
+    projectId: text("project_id").notNull(),
+    serviceName: text("service_name").notNull(),
+    zeroDowntime: integer("zero_downtime", { mode: "boolean" }).notNull().default(false),
+  },
+  (t) => [primaryKey({ columns: [t.projectId, t.serviceName] })],
+);
 
 // Historique des sauvegardes et restaurations. Les sauvegardes elles-mêmes sont
 // dans les dépôts restic ; on ne garde ici que ce que restic ne sait pas dire

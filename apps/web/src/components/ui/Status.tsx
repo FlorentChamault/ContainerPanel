@@ -37,20 +37,22 @@ export function Tag({ children, className = "" }: { children: ReactNode; classNa
   );
 }
 
-/** Statut d'un service Docker (`running` / `exited` / `not_created`). */
-export function serviceStatusTone(status: string): StatusTone {
-  if (status === "running") return "ok";
+/** Statut d'un service Docker (`running` / `exited` / `not_created`), affiné par son healthcheck s'il en a un. */
+export function serviceStatusTone(status: string, health: string | null = null): StatusTone {
+  if (status === "running") return health === "unhealthy" ? "crit" : health === "starting" ? "warn" : "ok";
   if (status === "exited") return "crit";
   return "neutral";
 }
 
-export function serviceStatusLabel(status: string): string {
+export function serviceStatusLabel(status: string, health: string | null = null): string {
+  if (status === "running" && health) return health;
   return status === "not_created" ? "non créé" : status;
 }
 
-/** Tonalité d'un compteur « N / M running » : tout tourne → ok, partiel → warn, rien → crit, aucun service → neutre. */
-export function runningTone(running: number, total: number): StatusTone {
+/** Tonalité d'un compteur « N / M running » : tout tourne → ok, partiel ou un service unhealthy → warn, rien → crit, aucun service → neutre. */
+export function runningTone(running: number, total: number, unhealthy = 0): StatusTone {
   if (total === 0) return "neutral";
+  if (unhealthy > 0) return "warn";
   if (running === total) return "ok";
   return running > 0 ? "warn" : "crit";
 }

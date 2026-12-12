@@ -2,13 +2,15 @@ import { randomUUID } from "node:crypto";
 import { statfsSync } from "node:fs";
 import os from "node:os";
 import { lt } from "drizzle-orm";
+import { isRestoring } from "../backups/jobs.js";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { events, projects, serviceMetrics, systemMetrics } from "../db/schema.js";
 import { listServices, serviceContainerId } from "../projects/compose.js";
+import { isDeploying } from "../projects/deploymentState.js";
 import { containerStats } from "../projects/docker.js";
 import { resolveProjectDir } from "../projects/paths.js";
-import { clearServiceDownAlert, evaluateThreshold, notifyServiceDown } from "./alerts.js";
+import { clearServiceDownAlert, evaluateThreshold, notifyServiceDown, notifyServiceHealth } from "./alerts.js";
 import { parseCpuPercent, parseMemUsageBytes, parseNetIOBytes } from "./parse.js";
 import { readNetCounters } from "../system/network.js";
 
@@ -66,6 +68,9 @@ async function collectServiceSamples(log: { warn: (obj: unknown, msg: string) =>
 
     for (const service of services) {
       const key = `${project.slug}/${service.name}`;
+      // Arrêt voulu, pas une panne : remplacement sans coupure (un autre
+      // conteneur sert le trafic) ou restauration du projet.
+      if (isDeploying(project.id, service.name) || isRestoring(project.slug)) continue;
       const previousStatus = lastServiceStatus.get(key);
       lastServiceStatus.set(key, service.status);
 
@@ -73,6 +78,10 @@ async function collectServiceSamples(log: { warn: (obj: unknown, msg: string) =>
         await notifyServiceDown(project.name, service.name, log);
       } else if (service.status === "running") {
         clearServiceDownAlert(project.name, service.name);
+      }
+
+      if (service.health === "healthy" || service.health === "unhealthy") {
+        await notifyServiceHealth(project.name, service.name, service.health === "healthy", log);
       }
 
       if (service.status !== "running") continue;

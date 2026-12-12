@@ -63,3 +63,11 @@ export async function adaptCaddyfile(text: string): Promise<AdaptedConfig> {
 export async function loadFullConfig(adapted: AdaptedConfig): Promise<void> {
   await caddyFetch("/load", { method: "POST", body: JSON.stringify(adapted) });
 }
+
+// Requêtes en cours vers un port local, ou null si Caddy n'y envoie plus rien.
+export async function activeRequests(port: number): Promise<number | null> {
+  const res = await caddyFetch("/reverse_proxy/upstreams");
+  const upstreams = (await res.json()) as { address: string; num_requests: number }[];
+  const matching = upstreams.filter((u) => ["127.0.0.1", "localhost", "[::1]"].some((h) => u.address === `${h}:${port}`));
+  return matching.length > 0 ? matching.reduce((n, u) => n + u.num_requests, 0) : null;
+}

@@ -3,7 +3,7 @@ import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { projects } from "../db/schema.js";
 import { resolveProjectDir } from "../projects/paths.js";
-import { adaptCaddyfile, loadFullConfig } from "./caddy.js";
+import { type AdaptedConfig, adaptCaddyfile, loadFullConfig } from "./caddy.js";
 import { projectCaddyfilePath, readProjectCaddyfile, writeProjectCaddyfile } from "./projectCaddyfile.js";
 
 // Le Caddyfile principal (/etc/caddy/Caddyfile) importe le fichier Caddy de
@@ -51,12 +51,58 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+// Ports locaux redirigés le temps d'un remplacement sans coupure : port normal
+// du service -> port du conteneur temporaire. En mémoire seulement : les fichiers
+// ne changent jamais, et un redémarrage du panel ou de Caddy revient aux ports
+// normaux. Appliqué à chaque chargement, pour qu'une config enregistrée pendant
+// un remplacement n'annule pas la redirection.
+const portRedirects = new Map<number, number>();
+
+const LOCAL_DIAL = /^(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)$/;
+
+function applyRedirects(value: unknown, used: Set<number>): unknown {
+  if (Array.isArray(value)) return value.map((v) => applyRedirects(v, used));
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, v]) => {
+      const port = key === "dial" && typeof v === "string" ? Number(LOCAL_DIAL.exec(v)?.[1]) : NaN;
+      const target = portRedirects.get(port);
+      if (target === undefined) return [key, applyRedirects(v, used)];
+      used.add(port);
+      return [key, `127.0.0.1:${target}`];
+    }),
+  );
+}
+
+// Remplace toutes les redirections des ports donnés (null = port normal) et
+// recharge Caddy. Les requêtes en cours finissent sur l'ancienne destination.
+// Renvoie les ports redirigés réellement utilisés par la config.
+export function redirectPorts(changes: Map<number, number | null>): Promise<Set<number>> {
+  return serialized(async () => {
+    const previous = new Map(portRedirects);
+    for (const [port, target] of changes) {
+      if (target === null) portRedirects.delete(port);
+      else portRedirects.set(port, target);
+    }
+    try {
+      const used = new Set<number>();
+      const adapted = await adaptCaddyfile(readFileSync(config.caddyfilePath, "utf-8"));
+      await loadFullConfig(applyRedirects(adapted, used) as AdaptedConfig);
+      return used;
+    } catch (err) {
+      portRedirects.clear();
+      for (const [port, target] of previous) portRedirects.set(port, target);
+      throw err;
+    }
+  });
+}
+
 // Valide (via /adapt — rien n'est écrit si la config est invalide), persiste
 // le Caddyfile principal puis bascule la config vivante via /load.
 async function applyMainCaddyfile(content: string): Promise<void> {
   const adapted = await adaptCaddyfile(content);
   writeFileSync(config.caddyfilePath, content);
-  await loadFullConfig(adapted);
+  await loadFullConfig(applyRedirects(adapted, new Set()) as AdaptedConfig);
 }
 
 // Régénère le bloc d'imports du Caddyfile principal et recharge Caddy —

@@ -5,6 +5,7 @@ import type { BackupJob, BackupOverview, BackupRun, RestoreRequest } from "@cont
 import { db } from "../db/client.js";
 import { backupRuns, projects } from "../db/schema.js";
 import { notifyBackupProblem } from "../metrics/alerts.js";
+import { isDeploying } from "../projects/deploymentState.js";
 import { PANEL_TAG, type BackupResult, type Project, backupPanel, backupProject, getProjectBackupSettings, projectTag, restoreProject } from "./engine.js";
 import { forgetSnapshots, pruneRepository, removeOrphanContainers } from "./restic.js";
 import { lastDueBefore, nextDueAfter } from "./schedule.js";
@@ -28,6 +29,10 @@ let currentJob: BackupJob | null = null;
 
 export function isBackupBusy(): boolean {
   return currentJob !== null;
+}
+
+export function isRestoring(projectSlug: string): boolean {
+  return currentJob?.kind === "restore" && currentJob.projectSlug === projectSlug;
 }
 
 function setStep(step: string): void {
@@ -168,6 +173,7 @@ async function fullBackup(destinations: Destination[], trigger: "schedule" | "ma
 // --- Restauration ----------------------------------------------------------------
 
 export function requestRestore(project: Project, request: RestoreRequest, log: Log): void {
+  if (isDeploying(project.id)) throw new BackupRequestError("Un service de ce projet est en cours de remplacement : attendez la fin.");
   const destination = findDestination(request.destinationId);
   startJob({ kind: "restore", projectSlug: project.slug }, log, async () => {
     if (request.safetyBackup) {

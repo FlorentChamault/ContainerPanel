@@ -8,6 +8,7 @@ import EnvFileEditor from "../components/EnvFileEditor";
 import LineChart from "../components/LineChart";
 import NetworkPanel from "../components/NetworkPanel";
 import ProjectCaddyEditor from "../components/ProjectCaddyEditor";
+import ZeroDowntimePanel from "../components/ZeroDowntimePanel";
 import {
   Button,
   ButtonLink,
@@ -120,7 +121,8 @@ export default function ProjectDetail() {
     if (!id) return;
     api.get<Project>(`/api/projects/${id}`).then(setProject);
     refreshServices();
-    const interval = setInterval(refreshServices, POLL_MS);
+    // Erreur ignorée : la prochaine lecture rattrapera une coupure passagère.
+    const interval = setInterval(() => refreshServices().catch(() => {}), POLL_MS);
     return () => clearInterval(interval);
     // refreshServices est recréée à chaque rendu : l'ajouter relancerait l'intervalle en boucle.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -278,7 +280,9 @@ export default function ProjectDetail() {
   const domains = [...new Set(extractCaddyDomains(project.caddyConfig))];
 
   const running = services.filter((s) => s.status === "running").length;
-  const stackTone = runningTone(running, services.length);
+  const unhealthy = services.filter((s) => s.health === "unhealthy").length;
+  const stackTone = runningTone(running, services.length, unhealthy);
+  const deploying = services.some((s) => s.deployment?.state === "running");
 
   function openLogs(serviceName: string) {
     setSelectedService(serviceName);
@@ -355,31 +359,32 @@ export default function ProjectDetail() {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-3.5 py-2.5">
               <StatusDot tone={stackTone}>
                 {services.length === 0 ? "aucun service" : `${running} / ${services.length} running`}
+                {unhealthy > 0 && ` · ${unhealthy} unhealthy`}
               </StatusDot>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="mr-1 text-xs text-slate-400">Stack complet</span>
-                <Button size="sm" onClick={() => runComposeAction("up")} disabled={composePending} title="docker compose up -d">
+                <Button size="sm" onClick={() => runComposeAction("up")} disabled={composePending || deploying} title="docker compose up -d">
                   <Play size={12} /> Tout démarrer
                 </Button>
-                <Button size="sm" onClick={() => runComposeAction("restart")} disabled={composePending} title="docker compose restart">
+                <Button size="sm" onClick={() => runComposeAction("restart")} disabled={composePending || deploying} title="docker compose restart">
                   <RotateCw size={12} /> Redémarrer
                 </Button>
                 <Button
                   size="sm"
                   onClick={() => runComposeAction("rebuild")}
-                  disabled={composePending}
+                  disabled={composePending || deploying}
                   title="docker compose build --no-cache && docker compose up -d"
                 >
                   <Hammer size={12} /> Rebuild
                 </Button>
-                <Button size="sm" onClick={() => runComposeAction("down")} disabled={composePending} title="docker compose down">
+                <Button size="sm" onClick={() => runComposeAction("down")} disabled={composePending || deploying} title="docker compose down">
                   <Square size={11} /> Arrêter
                 </Button>
                 <Button
                   size="sm"
                   variant="danger"
                   onClick={() => runComposeAction("down-flush")}
-                  disabled={composePending}
+                  disabled={composePending || deploying}
                   title="docker compose down --rmi all --volumes"
                 >
                   Tout supprimer (images + volumes)
@@ -404,7 +409,8 @@ export default function ProjectDetail() {
                 </div>
                 {services.map((s) => {
                   const isRunning = s.status === "running";
-                  const busy = pending === s.name;
+                  const replacing = s.deployment?.state === "running";
+                  const busy = pending === s.name || deploying;
                   const points = serviceMetrics?.services[s.name] ?? [];
                   const last = points.at(-1);
                   // Un point plus vieux que 3 ticks de collecte n'est plus « l'instant présent ».
@@ -419,7 +425,13 @@ export default function ProjectDetail() {
                         </div>
                       </div>
                       <div>
-                        <StatusDot tone={serviceStatusTone(s.status)}>{serviceStatusLabel(s.status)}</StatusDot>
+                        {replacing ? (
+                          <StatusDot tone="warn" pulse>
+                            remplacement
+                          </StatusDot>
+                        ) : (
+                          <StatusDot tone={serviceStatusTone(s.status, s.health)}>{serviceStatusLabel(s.status, s.health)}</StatusDot>
+                        )}
                       </div>
                       <div className="font-mono">
                         {s.port ? (
@@ -458,7 +470,7 @@ export default function ProjectDetail() {
                           label={rebuilding === s.name ? "Rebuild en cours…" : "Rebuild"}
                           title="Rebuild : docker compose build --no-cache && up -d"
                           onClick={() => handleRebuild(s.name)}
-                          disabled={rebuilding === s.name}
+                          disabled={rebuilding === s.name || busy}
                         >
                           <Hammer size={14} className={rebuilding === s.name ? "animate-pulse" : ""} />
                         </IconButton>
@@ -474,10 +486,21 @@ export default function ProjectDetail() {
                         <IconButton label="Logs" onClick={() => openLogs(s.name)}>
                           <ScrollText size={14} />
                         </IconButton>
-                        <IconButton label="Supprimer le service" tone="danger" onClick={() => handleDeleteService(s.name)}>
+                        <IconButton label="Supprimer le service" tone="danger" onClick={() => handleDeleteService(s.name)} disabled={busy}>
                           <Trash2 size={14} />
                         </IconButton>
                       </div>
+                      {replacing && <p className="col-span-full text-xs text-warn">{s.deployment?.step}…</p>}
+                      {s.deployment?.state === "success" && s.deployment.finishedAt && (
+                        <p className="col-span-full text-xs text-slate-400">
+                          Remplacé sans coupure le {new Date(s.deployment.finishedAt).toLocaleString()}.
+                        </p>
+                      )}
+                      {s.deployment?.state === "failed" && (
+                        <div className="col-span-full">
+                          <ErrorText pre>{s.deployment.message}</ErrorText>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -565,6 +588,14 @@ export default function ProjectDetail() {
           <ComposeFileEditor projectId={id} />
 
           {(project.isGroup || hasChildren) && <NetworkPanel projectId={id} />}
+
+          {services.length > 0 && (
+            <ZeroDowntimePanel
+              projectId={id}
+              services={services}
+              onChange={(updated) => setServices((list) => list.map((s) => (s.name === updated.name ? updated : s)))}
+            />
+          )}
 
           <Panel>
             <PanelHeader title="Regroupement" />

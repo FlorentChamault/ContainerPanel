@@ -14,6 +14,12 @@ interface DockerPsLabels {
   workingDir: string;
   service: string;
   running: boolean;
+  unhealthy: boolean;
+}
+
+interface ServiceState {
+  running: boolean;
+  unhealthy: boolean;
 }
 
 // Un seul appel pour tout l'hôte (~30 ms), au lieu d'un `docker compose ps`
@@ -25,7 +31,7 @@ async function listHostContainers(): Promise<DockerPsLabels[]> {
       "ps",
       "-a",
       "--format",
-      '{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.service"}}|{{.State}}',
+      '{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.service"}}|{{.State}}|{{.Label "com.docker.compose.oneoff"}}|{{.Status}}',
     ],
     { env: dockerEnv },
   );
@@ -33,20 +39,38 @@ async function listHostContainers(): Promise<DockerPsLabels[]> {
     .split("\n")
     .filter((line) => line.trim())
     .map((line) => {
-      const [workingDir, service, state] = line.split("|");
-      return { workingDir, service, running: state === "running" };
+      const [workingDir, service, state, oneoff, status] = line.split("|");
+      return {
+        workingDir,
+        // `docker compose run` : compté sur l'hôte, pas comme un service.
+        service: oneoff === "True" ? "" : service,
+        running: state === "running",
+        unhealthy: state === "running" && status.includes("(unhealthy)"),
+      };
     });
+}
+
+function countStates(states: ServiceState[]) {
+  return {
+    running: states.filter((s) => s.running).length,
+    total: states.length,
+    unhealthy: states.filter((s) => s.unhealthy).length,
+  };
 }
 
 export async function getContainersSummary(): Promise<ContainersSummary> {
   const containers = await listHostContainers();
 
-  // working_dir -> service -> au moins un conteneur running ?
-  const byDir = new Map<string, Map<string, boolean>>();
+  // working_dir -> service -> au moins un conteneur running / unhealthy ?
+  const byDir = new Map<string, Map<string, ServiceState>>();
   for (const c of containers) {
     if (!c.workingDir || !c.service) continue;
-    const services = byDir.get(c.workingDir) ?? new Map<string, boolean>();
-    services.set(c.service, (services.get(c.service) ?? false) || c.running);
+    const services = byDir.get(c.workingDir) ?? new Map<string, ServiceState>();
+    const previous = services.get(c.service);
+    services.set(c.service, {
+      running: c.running || (previous?.running ?? false),
+      unhealthy: c.unhealthy || (previous?.unhealthy ?? false),
+    });
     byDir.set(c.workingDir, services);
   }
 
@@ -61,13 +85,13 @@ export async function getContainersSummary(): Promise<ContainersSummary> {
       // comptés dans le total comme sur la page projet (statut "non créé").
       try {
         for (const name of Object.keys(readComposeDoc(dir).services ?? {})) {
-          if (!services.has(name)) services.set(name, false);
+          if (!services.has(name)) services.set(name, { running: false, unhealthy: false });
         }
       } catch {
         // compose illisible : on s'en tient aux conteneurs existants
       }
       const values = [...services.values()];
-      return { projectId: project.id, running: values.filter(Boolean).length, total: values.length };
+      return { projectId: project.id, ...countStates(values) };
     });
 
   return {
@@ -75,10 +99,8 @@ export async function getContainersSummary(): Promise<ContainersSummary> {
     services: {
       running: perProject.reduce((n, p) => n + p.running, 0),
       total: perProject.reduce((n, p) => n + p.total, 0),
+      unhealthy: perProject.reduce((n, p) => n + p.unhealthy, 0),
     },
-    hostContainers: {
-      running: containers.filter((c) => c.running).length,
-      total: containers.length,
-    },
+    hostContainers: countStates(containers),
   };
 }

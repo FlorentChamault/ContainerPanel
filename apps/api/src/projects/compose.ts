@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { type ServiceHealth, serviceHealthSchema } from "@containerpanel/shared";
 import { dockerEnv } from "./dockerEnv.js";
 
 const execFileAsync = promisify(execFile);
@@ -20,6 +21,7 @@ export interface ComposeService {
   command?: string;
   ports?: string[];
   restart?: string;
+  healthcheck?: { test: string[]; interval?: string; timeout?: string; retries?: number; start_period?: string };
   networks?: string[];
   depends_on?: string[];
 }
@@ -79,13 +81,22 @@ interface ComposeConfigPort {
   protocol: string;
 }
 
-interface ComposeConfigJson {
+export interface ComposeConfigService {
+  image?: string;
+  ports?: ComposeConfigPort[];
+  healthcheck?: { test?: string[]; disable?: boolean };
+  volumes?: { type: string; source?: string; target: string; read_only?: boolean }[];
+  depends_on?: Record<string, unknown>;
+  network_mode?: string;
+}
+
+export interface ComposeConfigJson {
   name?: string;
-  services: Record<string, { image?: string; ports?: ComposeConfigPort[] }>;
+  services: Record<string, ComposeConfigService>;
   volumes?: Record<string, { name?: string; driver?: string; external?: boolean }>;
 }
 
-async function composeConfigJson(projectDir: string): Promise<ComposeConfigJson | null> {
+export async function composeConfigJson(projectDir: string): Promise<ComposeConfigJson | null> {
   if (!composeFileExists(projectDir)) return null;
   try {
     const { stdout } = await execDocker(["compose", "config", "--format", "json"], { cwd: projectDir });
@@ -99,6 +110,9 @@ interface ComposePsEntry {
   Service: string;
   State: string;
   Status: string;
+  // "" sans healthcheck.
+  Health: string;
+  Labels: string;
 }
 
 async function composePsJson(projectDir: string): Promise<ComposePsEntry[]> {
@@ -108,7 +122,10 @@ async function composePsJson(projectDir: string): Promise<ComposePsEntry[]> {
     return stdout
       .split("\n")
       .filter((line) => line.trim())
-      .map((line) => JSON.parse(line) as ComposePsEntry);
+      .map((line) => JSON.parse(line) as ComposePsEntry)
+      // `docker compose run` : conteneurs temporaires (remplacement sans coupure,
+      // commande ponctuelle), qui ne disent rien de l'état du service lui-même.
+      .filter((entry) => !entry.Labels?.includes("com.docker.compose.oneoff=True"));
   } catch {
     return [];
   }
@@ -118,8 +135,12 @@ export interface ServiceSummary {
   name: string;
   image: string;
   status: "running" | "exited" | "not_created";
+  health: ServiceHealth | null;
   port: number | null;
+  definition: ComposeConfigService;
 }
+
+const HEALTH_VALUES: readonly string[] = serviceHealthSchema.options;
 
 export async function listServices(projectDir: string): Promise<ServiceSummary[]> {
   const [config, ps] = await Promise.all([composeConfigJson(projectDir), composePsJson(projectDir)]);
@@ -134,7 +155,9 @@ export async function listServices(projectDir: string): Promise<ServiceSummary[]
       name,
       image: def.image ?? "?",
       status: !psEntry ? "not_created" : psEntry.State === "running" ? "running" : "exited",
+      health: psEntry?.State === "running" && HEALTH_VALUES.includes(psEntry.Health) ? (psEntry.Health as ServiceHealth) : null,
       port,
+      definition: def,
     };
   });
 }

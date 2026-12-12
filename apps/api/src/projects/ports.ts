@@ -46,11 +46,11 @@ function declaredPorts(): Set<number> {
   return used;
 }
 
-export async function allocatePort(): Promise<number> {
+export async function allocatePort(reserved: ReadonlySet<number> = new Set()): Promise<number> {
   const declared = declaredPorts();
 
   for (let port = config.projectPortRangeStart; port <= config.projectPortRangeEnd; port++) {
-    if (declared.has(port)) continue;
+    if (declared.has(port) || reserved.has(port)) continue;
     if (await isPortFree(port)) return port;
   }
 

@@ -84,11 +84,36 @@ export const createServiceSchema = z.object({
 });
 export type CreateServiceInput = z.infer<typeof createServiceSchema>;
 
+// Résultat du HEALTHCHECK Docker ; null si le service n'en a pas ou ne tourne pas.
+export const serviceHealthSchema = z.enum(["healthy", "unhealthy", "starting"]);
+export type ServiceHealth = z.infer<typeof serviceHealthSchema>;
+
+// Remplacement sans coupure d'un service (voir docs/healthchecks.md).
+export const zeroDowntimeSchema = z.object({
+  enabled: z.boolean(),
+  // Pourquoi ce n'est pas possible pour ce service ; null = possible.
+  blocker: z.string().nullable(),
+  // Volumes inscriptibles que les deux versions partageront un instant.
+  sharedWritable: z.array(z.string()),
+});
+
+export const deploymentSchema = z.object({
+  state: z.enum(["running", "success", "failed"]),
+  step: z.string(),
+  message: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+});
+export type Deployment = z.infer<typeof deploymentSchema>;
+
 export const serviceSchema = z.object({
   name: z.string(),
   image: z.string(),
   status: z.enum(["running", "exited", "not_created"]),
+  health: serviceHealthSchema.nullable(),
   port: z.number().nullable(),
+  zeroDowntime: zeroDowntimeSchema,
+  // Dernier remplacement sans coupure depuis le démarrage du panel.
+  deployment: deploymentSchema.nullable(),
 });
 export type Service = z.infer<typeof serviceSchema>;
 
@@ -172,7 +197,12 @@ export type Event = z.infer<typeof eventSchema>;
 
 // --- Résumé des conteneurs (sidebar, liste des projets) ---
 
-const runningTotalSchema = z.object({ running: z.number(), total: z.number() });
+const runningTotalSchema = z.object({
+  running: z.number(),
+  total: z.number(),
+  // Parmi ceux qui tournent, ceux dont le healthcheck échoue.
+  unhealthy: z.number(),
+});
 
 // Un seul `docker ps -a` pour tout l'hôte, rattaché aux projets par le label
 // com.docker.compose.project.working_dir. Compté par *service* (comme

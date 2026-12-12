@@ -72,8 +72,9 @@ export default function Projects() {
                         ) : count.total === 0 ? (
                           <span className="font-mono text-[11.5px] text-slate-500">aucun</span>
                         ) : (
-                          <StatusDot tone={runningTone(count.running, count.total)}>
+                          <StatusDot tone={runningTone(count.running, count.total, count.unhealthy)}>
                             {count.running} / {count.total}
+                            {count.unhealthy > 0 && ` · ${count.unhealthy} unhealthy`}
                           </StatusDot>
                         )}
                       </Td>

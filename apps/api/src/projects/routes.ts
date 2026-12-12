@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { createProjectSchema, createServiceSchema, updateProjectSchema, wordpressWizardSchema } from "@containerpanel/shared";
+import { DEFAULT_APP_PORT, createProjectSchema, createServiceSchema, updateProjectSchema, wordpressWizardSchema } from "@containerpanel/shared";
 import { requireAuth } from "../auth/guard.js";
 import { db } from "../db/client.js";
-import { projectBackupSettings, projects } from "../db/schema.js";
+import { projectBackupSettings, projects, serviceSettings } from "../db/schema.js";
 import { readProjectCaddyfile, writeProjectCaddyfile } from "../proxy/projectCaddyfile.js";
 import { saveProjectCaddyfile, syncCaddyImports } from "../proxy/sync.js";
 import {
@@ -34,6 +34,17 @@ import {
   writeComposeDoc,
   writeComposeFileRaw,
 } from "./compose.js";
+import { isDeploying } from "./deploymentState.js";
+import {
+  assertAvailable,
+  describeServices,
+  discardTemporary,
+  requestServiceRollover,
+  requestStackRebuild,
+  setZeroDowntime,
+  stackRollover,
+  usesRollover,
+} from "./deployments.js";
 import { containerStats } from "./docker.js";
 import { createProjectWorkspace, scaffoldServiceCode } from "./generator.js";
 import { pullRepo } from "./git.js";
@@ -201,6 +212,8 @@ export async function projectRoutes(app: FastifyInstance) {
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
 
     const dir = resolveProjectDir(project);
+    if (isDeploying(project.id)) return reply.code(409).send({ error: "Un remplacement est en cours dans ce projet." });
+    await discardTemporary(project, "stopping").catch((err) => app.log.warn(err, "retrait des conteneurs temporaires échoué"));
 
     // Détacher les enfants AVANT de supprimer le dossier : leurs fichiers
     // sont physiquement imbriqués dedans (data/projects/<parent>/<enfant>/),
@@ -224,6 +237,7 @@ export async function projectRoutes(app: FastifyInstance) {
     // AVANT de supprimer le dossier : un import vers un fichier absent ferait
     // échouer toute la config au prochain redémarrage de Caddy.
     db.delete(projects).where(eq(projects.id, id)).run();
+    db.delete(serviceSettings).where(eq(serviceSettings.projectId, id)).run();
     db.delete(projectBackupSettings).where(eq(projectBackupSettings.projectId, id)).run();
     await syncCaddyImports().catch((err) => app.log.warn(err, "retrait de l'import Caddy du projet échoué, on continue le nettoyage"));
     await rm(dir, { recursive: true, force: true });
@@ -240,11 +254,13 @@ export async function projectRoutes(app: FastifyInstance) {
     const conflicts = await checkPortConflicts(project);
     if (conflicts.length > 0) return reply.code(409).send({ error: formatConflicts(conflicts) });
     try {
+      assertAvailable(project);
       await composeUpAll(resolveProjectDir(project));
+      await discardTemporary(project, "started");
     } catch (err) {
       return reply.code(500).send({ error: `Échec du démarrage : ${(err as Error).message}` });
     }
-    return listServices(resolveProjectDir(project));
+    return describeServices(project);
   });
 
   app.post("/api/projects/:id/compose/rebuild", async (request, reply) => {
@@ -254,11 +270,18 @@ export async function projectRoutes(app: FastifyInstance) {
     const conflicts = await checkPortConflicts(project);
     if (conflicts.length > 0) return reply.code(409).send({ error: formatConflicts(conflicts) });
     try {
+      assertAvailable(project);
+      const plan = await stackRollover(project);
+      if (plan.rollover.length > 0) {
+        requestStackRebuild(project, plan, app.log);
+        return reply.code(202).send(await describeServices(project));
+      }
       await composeRebuildAll(resolveProjectDir(project));
+      await discardTemporary(project, "started");
     } catch (err) {
       return reply.code(500).send({ error: `Échec du rebuild : ${(err as Error).message}` });
     }
-    return listServices(resolveProjectDir(project));
+    return describeServices(project);
   });
 
   app.post("/api/projects/:id/compose/restart", async (request, reply) => {
@@ -266,11 +289,13 @@ export async function projectRoutes(app: FastifyInstance) {
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
     try {
+      assertAvailable(project);
       await composeRestartAll(resolveProjectDir(project));
+      await discardTemporary(project, "started");
     } catch (err) {
       return reply.code(500).send({ error: `Échec du redémarrage : ${(err as Error).message}` });
     }
-    return listServices(resolveProjectDir(project));
+    return describeServices(project);
   });
 
   app.post("/api/projects/:id/compose/down", async (request, reply) => {
@@ -278,11 +303,14 @@ export async function projectRoutes(app: FastifyInstance) {
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
     try {
+      assertAvailable(project);
+      // Avant : un conteneur temporaire resterait attaché au réseau du projet.
+      await discardTemporary(project, "stopping");
       await composeDownAll(resolveProjectDir(project));
     } catch (err) {
       return reply.code(500).send({ error: `Échec de l'arrêt : ${(err as Error).message}` });
     }
-    return listServices(resolveProjectDir(project));
+    return describeServices(project);
   });
 
   app.post("/api/projects/:id/compose/down-flush", async (request, reply) => {
@@ -290,11 +318,13 @@ export async function projectRoutes(app: FastifyInstance) {
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
     try {
+      assertAvailable(project);
+      await discardTemporary(project, "stopping");
       await composeFlushAll(resolveProjectDir(project));
     } catch (err) {
       return reply.code(500).send({ error: `Échec du nettoyage : ${(err as Error).message}` });
     }
-    return listServices(resolveProjectDir(project));
+    return describeServices(project);
   });
 
   // --- Fichier .env du projet ------------------------------------------
@@ -468,7 +498,7 @@ export async function projectRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
-    return listServices(resolveProjectDir(project));
+    return describeServices(project);
   });
 
   app.post("/api/projects/:id/services", async (request, reply) => {
@@ -480,7 +510,8 @@ export async function projectRoutes(app: FastifyInstance) {
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Requête invalide." });
     }
-    const { name, type, version, appPort, repoUrl } = parsed.data;
+    const { name, type, version, repoUrl } = parsed.data;
+    const appPort = parsed.data.appPort ?? DEFAULT_APP_PORT[type];
     const path = parsed.data.path ?? `services/${name}`;
     const dir = resolveProjectDir(project);
 
@@ -512,7 +543,7 @@ export async function projectRoutes(app: FastifyInstance) {
     doc.services[name] = serviceDef;
     writeComposeDoc(dir, doc, `cp-${project.slug}`);
 
-    return reply.code(201).send((await listServices(dir)).find((s) => s.name === name));
+    return reply.code(201).send((await describeServices(project)).find((s) => s.name === name));
   });
 
   app.post("/api/projects/:id/services/:name/start", async (request, reply) => {
@@ -522,11 +553,13 @@ export async function projectRoutes(app: FastifyInstance) {
     const conflicts = await checkPortConflicts(project);
     if (conflicts.length > 0) return reply.code(409).send({ error: formatConflicts(conflicts) });
     try {
+      assertAvailable(project);
       await serviceUp(resolveProjectDir(project), name);
+      await discardTemporary(project, "started", name);
     } catch (err) {
       return reply.code(500).send({ error: `Échec du démarrage : ${(err as Error).message}` });
     }
-    return (await listServices(resolveProjectDir(project))).find((s) => s.name === name);
+    return (await describeServices(project)).find((s) => s.name === name);
   });
 
   app.post("/api/projects/:id/services/:name/rebuild", async (request, reply) => {
@@ -536,11 +569,17 @@ export async function projectRoutes(app: FastifyInstance) {
     const conflicts = await checkPortConflicts(project);
     if (conflicts.length > 0) return reply.code(409).send({ error: formatConflicts(conflicts) });
     try {
+      assertAvailable(project);
+      if (await usesRollover(project, name)) {
+        requestServiceRollover(project, name, "rebuild", app.log);
+        return reply.code(202).send((await describeServices(project)).find((s) => s.name === name));
+      }
       await serviceRebuild(resolveProjectDir(project), name);
+      await discardTemporary(project, "started", name);
     } catch (err) {
       return reply.code(500).send({ error: `Échec du rebuild : ${(err as Error).message}` });
     }
-    return (await listServices(resolveProjectDir(project))).find((s) => s.name === name);
+    return (await describeServices(project)).find((s) => s.name === name);
   });
 
   app.post("/api/projects/:id/services/:name/stop", async (request, reply) => {
@@ -548,11 +587,13 @@ export async function projectRoutes(app: FastifyInstance) {
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
     try {
+      assertAvailable(project);
+      await discardTemporary(project, "stopping", name);
       await serviceStop(resolveProjectDir(project), name);
     } catch (err) {
       return reply.code(500).send({ error: `Échec de l'arrêt : ${(err as Error).message}` });
     }
-    return (await listServices(resolveProjectDir(project))).find((s) => s.name === name);
+    return (await describeServices(project)).find((s) => s.name === name);
   });
 
   app.post("/api/projects/:id/services/:name/restart", async (request, reply) => {
@@ -560,11 +601,17 @@ export async function projectRoutes(app: FastifyInstance) {
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
     try {
+      assertAvailable(project);
+      if (await usesRollover(project, name)) {
+        requestServiceRollover(project, name, "restart", app.log);
+        return reply.code(202).send((await describeServices(project)).find((s) => s.name === name));
+      }
       await serviceRestart(resolveProjectDir(project), name);
+      await discardTemporary(project, "started", name);
     } catch (err) {
       return reply.code(500).send({ error: `Échec du redémarrage : ${(err as Error).message}` });
     }
-    return (await listServices(resolveProjectDir(project))).find((s) => s.name === name);
+    return (await describeServices(project)).find((s) => s.name === name);
   });
 
   app.delete("/api/projects/:id/services/:name", async (request, reply) => {
@@ -572,8 +619,10 @@ export async function projectRoutes(app: FastifyInstance) {
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
     const dir = resolveProjectDir(project);
+    if (isDeploying(project.id)) return reply.code(409).send({ error: "Un remplacement est en cours dans ce projet." });
 
     try {
+      await discardTemporary(project, "stopping", name);
       await serviceRemove(dir, name);
     } catch (err) {
       app.log.warn(err, "docker compose rm failed, on continue le nettoyage");
@@ -584,8 +633,23 @@ export async function projectRoutes(app: FastifyInstance) {
       delete doc.services[name];
       writeComposeDoc(dir, doc, `cp-${project.slug}`);
     }
+    db.delete(serviceSettings).where(and(eq(serviceSettings.projectId, id), eq(serviceSettings.serviceName, name))).run();
 
     return reply.code(204).send();
+  });
+
+  app.put("/api/projects/:id/services/:name/zero-downtime", async (request, reply) => {
+    const { id, name } = request.params as { id: string; name: string };
+    const project = db.select().from(projects).where(eq(projects.id, id)).get();
+    if (!project) return reply.code(404).send({ error: "Projet introuvable." });
+    const parsed = z.object({ enabled: z.boolean() }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Requête invalide." });
+    try {
+      await setZeroDowntime(project, name, parsed.data.enabled);
+    } catch (err) {
+      return reply.code(409).send({ error: (err as Error).message });
+    }
+    return (await describeServices(project)).find((s) => s.name === name);
   });
 
   app.get("/api/projects/:id/services/:name/logs", async (request, reply) => {

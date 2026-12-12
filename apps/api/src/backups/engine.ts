@@ -73,7 +73,10 @@ interface DatabaseService {
 async function inspectContainers(dir: string): Promise<InspectedContainer[]> {
   if (!composeFileExists(dir)) return [];
   const ids = (await docker(["compose", "ps", "-a", "-q"], dir)).split("\n").filter(Boolean);
-  return ids.length > 0 ? (JSON.parse(await docker(["inspect", ...ids])) as InspectedContainer[]) : [];
+  if (ids.length === 0) return [];
+  const containers = JSON.parse(await docker(["inspect", ...ids])) as InspectedContainer[];
+  // Hors conteneurs temporaires de `docker compose run`.
+  return containers.filter((c) => c.Config.Labels?.["com.docker.compose.oneoff"] !== "True");
 }
 
 const serviceName = (c: InspectedContainer) => c.Config.Labels?.["com.docker.compose.service"] ?? c.Id.slice(0, 12);

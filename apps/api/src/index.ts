@@ -9,6 +9,7 @@ import { config } from "./config.js";
 import { migrate } from "./db/migrate.js";
 import { startMetricsCollector } from "./metrics/collector.js";
 import { metricsRoutes } from "./metrics/routes.js";
+import { cleanupInterruptedRollovers } from "./projects/deployments.js";
 import { migrateNestedLayout } from "./projects/paths.js";
 import { projectRoutes } from "./projects/routes.js";
 import { migrateServiceRoutesToProjectCaddy } from "./proxy/migrateServiceRoutes.js";
@@ -31,6 +32,7 @@ await migrateServiceRoutesToProjectCaddy(app.log);
 // domaine déclaré à la fois dans le Caddyfile principal et dans un projet) —
 // le Caddyfile principal n'est alors pas modifié et l'erreur est journalisée.
 await syncCaddyImports().catch((err) => app.log.warn(err, "synchronisation des imports Caddy des projets échouée"));
+await cleanupInterruptedRollovers(app.log).catch((err) => app.log.warn(err, "nettoyage des remplacements interrompus échoué"));
 startMetricsCollector(app.log);
 startUpdateChecker(app.log);
 await startBackupScheduler(app.log);

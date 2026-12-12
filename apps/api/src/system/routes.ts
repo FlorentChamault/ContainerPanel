@@ -9,6 +9,7 @@ import { db } from "../db/client.js";
 import { events } from "../db/schema.js";
 import { readCaddyfile, writeCaddyfile } from "./caddyfile.js";
 import { CaddyRestartError, caddyRestartStatus, requestCaddyRestart } from "./caddyRestart.js";
+import { isDeploying } from "../projects/deploymentState.js";
 import { getContainersSummary } from "./containers.js";
 import { getSystemHealth } from "./health.js";
 import { listAllImages, pruneDanglingImages, removeImage } from "./images.js";
@@ -131,6 +132,9 @@ export async function systemRoutes(app: FastifyInstance) {
     // La mise à jour redémarre le panel : elle couperait l'opération en plein milieu.
     if (isBackupBusy()) {
       return reply.code(409).send({ error: "Une sauvegarde ou une restauration est en cours : attendez qu'elle se termine." });
+    }
+    if (isDeploying()) {
+      return reply.code(409).send({ error: "Un service est en cours de remplacement : attendez la fin." });
     }
     try {
       await requestUpdate();
