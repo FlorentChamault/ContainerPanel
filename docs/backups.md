@@ -19,7 +19,7 @@ Chaque sauvegarde est envoyée à toutes les destinations actives. Un dossier su
 | PostgreSQL (dont PostGIS, pgvector, TimescaleDB), MySQL, MariaDB en marche | Dump à chaud avec les outils du conteneur, toutes les bases du serveur, sans interruption |
 | Base de données arrêtée | Copie de son volume |
 | Autres volumes nommés | Copie à chaud ; chacun peut être exclu |
-| Le panel (base, `.env`, Caddyfile, clé SSH, réglages des sauvegardes, des notifications et de la double authentification) | Copie, activable dans la planification |
+| Le panel (base, `.env`, Caddyfile, clés SSH, accès Git des projets, réglages des sauvegardes, des notifications et de la double authentification) | Copie, activable dans la planification |
 
 Les nouveaux projets sont inclus automatiquement. L'onglet **Sauvegardes** d'un projet montre exactement ce qui est couvert, et signale ce qui ne l'est pas : les volumes anonymes et les dossiers montés depuis l'extérieur du projet.
 

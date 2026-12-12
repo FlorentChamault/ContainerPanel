@@ -2,7 +2,7 @@ import { createServer } from "node:net";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { projects } from "../db/schema.js";
-import { composeFileExists, listServices, readComposeDoc } from "./compose.js";
+import { composeFileExists, listServices, readComposeDocs } from "./compose.js";
 import { resolveProjectDir } from "./paths.js";
 
 function isPortFree(port: number): Promise<boolean> {
@@ -27,8 +27,7 @@ function isPortFree(port: number): Promise<boolean> {
 function publishedPorts(dir: string): Set<number> {
   const ports = new Set<number>();
   if (!composeFileExists(dir)) return ports;
-  const doc = readComposeDoc(dir);
-  for (const service of Object.values(doc.services)) {
+  for (const service of readComposeDocs(dir).flatMap((doc) => Object.values(doc.services))) {
     for (const portMapping of service.ports ?? []) {
       const parts = String(portMapping).split(":");
       const published = parts.length >= 2 ? parseInt(parts[parts.length - 2], 10) : NaN;
@@ -84,7 +83,10 @@ export async function checkPortConflicts(project: {
   }
 
   const ownServices = await listServices(dir);
-  const ownRunningPorts = new Set(ownServices.filter((s) => s.status === "running" && s.port).map((s) => s.port));
+  // Tous les ports d'un service, pas seulement le premier (celui qu'on affiche).
+  const ownRunningPorts = new Set(
+    ownServices.filter((s) => s.status === "running").flatMap((s) => (s.definition.ports ?? []).map((p) => Number(p.published))),
+  );
 
   const conflicts: PortConflict[] = [];
   for (const port of ownPorts) {

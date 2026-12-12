@@ -28,11 +28,92 @@ export const DEFAULT_APP_PORT: Record<ProjectType, number | undefined> = {
   static: undefined,
 };
 
+// --- Accès à un dépôt Git ---
+
+// Un identifiant dans l'adresse finirait en clair dans la base, dans .git/config
+// et dans les messages d'erreur de git.
+export const repoUrlSchema = z
+  .string()
+  .trim()
+  .min(3)
+  .max(500)
+  .refine((url) => !url.startsWith("-") && !/\s/.test(url), "Adresse de dépôt invalide.")
+  .refine((url) => !/^https?:\/\/[^/]*@/i.test(url), "Retirez l'identifiant de l'adresse du dépôt et choisissez « Jeton d'accès ».");
+
+export const gitAccessInputSchema = z.discriminatedUnion("type", [
+  // Dépôt public, ou clé SSH commune à tout le panel.
+  z.object({ type: z.literal("server") }),
+  // Paire de clés propre au projet, créée au préalable (POST /api/git/keys).
+  z.object({ type: z.literal("deploy-key"), keyId: z.uuid() }),
+  z.object({
+    type: z.literal("token"),
+    token: z.string().trim().min(1, "Jeton manquant.").max(1000).regex(/^[\x21-\x7e]+$/, "Jeton invalide."),
+    // Seuls certains jetons en demandent un (deploy token GitLab).
+    username: z.string().trim().max(200).regex(/^[\x21-\x7e]*$/, "Nom d'utilisateur invalide.").optional(),
+  }),
+]);
+export type GitAccessInput = z.infer<typeof gitAccessInputSchema>;
+
+export const repoAccessSchema = z
+  .object({ repoUrl: repoUrlSchema, access: gitAccessInputSchema })
+  .refine(({ repoUrl, access }) => access.type !== "token" || /^https:\/\//i.test(repoUrl), "Un jeton d'accès demande une adresse en https://.")
+  .refine(
+    ({ repoUrl, access }) => access.type !== "deploy-key" || !/^https?:\/\//i.test(repoUrl),
+    "Une clé de déploiement demande l'adresse SSH du dépôt (git@…).",
+  );
+export type RepoAccess = z.infer<typeof repoAccessSchema>;
+
+export interface GitKey {
+  id: string;
+  publicKey: string;
+}
+
+export interface RepoCheck {
+  ok: boolean;
+  // Branche par défaut du dépôt si l'accès fonctionne.
+  branch: string | null;
+  error: string | null;
+}
+
+export interface ProjectGit {
+  repoUrl: string;
+  // null : HEAD détachée ou dossier sans dépôt utilisable.
+  branch: string | null;
+  commit: { sha: string; subject: string; author: string; date: string } | null;
+  access: { type: GitAccessInput["type"]; publicKey: string | null; username: string | null };
+  webhook: {
+    enabled: boolean;
+    path: string;
+    // Depuis le démarrage du panel.
+    lastDelivery: { at: string; outcome: string } | null;
+  };
+}
+
+// --- Déploiements depuis Git ---
+
+export interface GitDeployment {
+  id: string;
+  trigger: "webhook" | "manual";
+  status: "queued" | "running" | "success" | "failed";
+  step: string;
+  branch: string | null;
+  previousCommit: string | null;
+  commit: string | null;
+  subject: string | null;
+  author: string | null;
+  message: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
 // --- Projets : simples espaces de travail (dossier + éventuel compose) ---
 
 export const createProjectSchema = z.object({
   name: z.string().min(2).max(64),
-  repoUrl: z.string().min(3).optional(),
+  repoUrl: repoUrlSchema.optional(),
+  // Absent : clé SSH du panel (ou dépôt public).
+  access: gitAccessInputSchema.optional(),
   // Regroupement optionnel sous un projet parent existant (un seul niveau).
   parentId: z.string().min(1).optional(),
   // Déclare explicitement que ce projet va regrouper d'autres projets —
@@ -80,9 +161,65 @@ export const createServiceSchema = z.object({
   version: z.string().min(1).optional(),
   appPort: z.coerce.number().int().min(1).max(65535).optional(),
   path: z.string().min(1).optional(),
-  repoUrl: z.string().min(3).optional(),
+  repoUrl: repoUrlSchema.optional(),
 });
 export type CreateServiceInput = z.infer<typeof createServiceSchema>;
+
+// --- Catalogue : services prêts à l'emploi ---
+
+export const catalogIdSchema = z.enum(["postgres", "mysql", "redis", "s3"]);
+export type CatalogId = z.infer<typeof catalogIdSchema>;
+
+// `versions` : la première est proposée par défaut.
+export const CATALOG: Record<CatalogId, { label: string; description: string; defaultName: string; versions: string[] }> = {
+  postgres: { label: "PostgreSQL", description: "Base de données relationnelle", defaultName: "postgres", versions: ["18", "17", "16"] },
+  mysql: { label: "MySQL", description: "Base de données relationnelle", defaultName: "mysql", versions: ["8.4", "9.7"] },
+  redis: { label: "Redis", description: "Cache, files d'attente, sessions", defaultName: "redis", versions: ["8", "7.4"] },
+  s3: { label: "Stockage S3", description: "RustFS, compatible S3 (remplace MinIO)", defaultName: "s3", versions: ["1.0.7"] },
+};
+
+export const installCatalogSchema = z
+  .object({
+    template: catalogIdSchema,
+    name: serviceNameSchema.regex(/^[a-z]/, "Le nom doit commencer par une lettre."),
+    version: z.string(),
+    // Rattache aussi le service au réseau partagé du regroupement.
+    shareNetwork: z.boolean(),
+    // Publie les ports sur 127.0.0.1 (tunnel SSH, ou Caddy pour le stockage S3).
+    publish: z.boolean(),
+  })
+  .refine((v) => CATALOG[v.template].versions.includes(v.version), "Version inconnue.");
+export type InstallCatalogInput = z.infer<typeof installCatalogSchema>;
+
+export interface CatalogResult {
+  service: string;
+  // Fichier où le service a été ajouté.
+  file: string;
+  // Variables du .env du projet, avec leur valeur ; affichées une seule fois.
+  variables: { name: string; value: string }[];
+  // Le .env contenait déjà ces variables : elles ont été gardées.
+  reused: boolean;
+  // Adresse depuis les autres services du projet, puis depuis le regroupement.
+  host: string;
+  sharedHost: string | null;
+  // `path` : page à ouvrir dans un navigateur, vide si ce n'est pas du HTTP.
+  ports: { label: string; inside: number; published: number | null; path: string }[];
+  // Le service est ajouté mais n'a pas démarré.
+  startError: string | null;
+}
+
+// Réseau partagé auquel un nouveau service du projet peut être rattaché.
+export interface CatalogOptions {
+  sharedNetwork: string | null;
+}
+
+// --- Terminal ---
+
+export const terminalMessageSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("input"), data: z.string() }),
+  z.object({ type: z.literal("resize"), cols: z.number().int().min(2).max(1000), rows: z.number().int().min(2).max(1000) }),
+]);
+export type TerminalMessage = z.infer<typeof terminalMessageSchema>;
 
 // Résultat du HEALTHCHECK Docker ; null si le service n'en a pas ou ne tourne pas.
 export const serviceHealthSchema = z.enum(["healthy", "unhealthy", "starting"]);

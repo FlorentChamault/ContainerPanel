@@ -178,6 +178,31 @@ const MIGRATIONS: Migration[] = [
       db.exec("CREATE INDEX audit_log_at ON audit_log(at)");
     },
   },
+  {
+    version: 5,
+    name: "déploiements depuis git",
+    up(db) {
+      db.exec(`
+        CREATE TABLE git_deployments (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          trigger TEXT NOT NULL,
+          status TEXT NOT NULL,
+          step TEXT NOT NULL DEFAULT '',
+          branch TEXT,
+          previous_commit TEXT,
+          commit_sha TEXT,
+          subject TEXT,
+          author TEXT,
+          message TEXT,
+          created_at INTEGER NOT NULL,
+          started_at INTEGER,
+          finished_at INTEGER
+        )
+      `);
+      db.exec("CREATE INDEX git_deployments_lookup ON git_deployments(project_id, created_at)");
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

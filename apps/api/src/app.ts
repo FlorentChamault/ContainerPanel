@@ -1,17 +1,22 @@
 import cookie from "@fastify/cookie";
 import session from "@fastify/session";
+import websocket from "@fastify/websocket";
 import Fastify, { type FastifyServerOptions } from "fastify";
 import { z } from "zod";
 import { auditRequests } from "./audit/log.js";
 import { auditRoutes } from "./audit/routes.js";
+import { refuseForeignOrigins } from "./auth/origin.js";
 import { authRoutes } from "./auth/routes.js";
 import { sessionStore } from "./auth/sessions.js";
 import { backupRoutes } from "./backups/routes.js";
 import { config } from "./config.js";
 import { metricsRoutes } from "./metrics/routes.js";
 import { notificationRoutes } from "./notifications/routes.js";
+import { gitRoutes } from "./projects/gitRoutes.js";
 import { projectRoutes } from "./projects/routes.js";
+import { webhookRoutes } from "./projects/webhook.js";
 import { systemRoutes } from "./system/routes.js";
+import { terminalRoutes } from "./terminal/routes.js";
 
 // Messages de validation Zod en français, renvoyés tels quels à l'UI. Réglage global :
 // s'applique aussi aux schémas de @containerpanel/shared (même instance de zod).
@@ -43,6 +48,9 @@ export async function buildApp(options: FastifyServerOptions = {}) {
     },
   });
   auditRequests(app);
+  refuseForeignOrigins(app);
+  // À la racine : il ferme aussi les connexions WebSocket refusées par une autre route.
+  await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
 
   app.get("/health", async () => ({ status: "ok" }));
 
@@ -53,5 +61,8 @@ export async function buildApp(options: FastifyServerOptions = {}) {
   await app.register(notificationRoutes);
   await app.register(metricsRoutes);
   await app.register(backupRoutes);
+  await app.register(gitRoutes);
+  await app.register(webhookRoutes);
+  await app.register(terminalRoutes);
   return app;
 }

@@ -7,7 +7,7 @@ import { afterAll } from "vitest";
 const root = mkdtempSync(join(tmpdir(), "cp-test-"));
 
 Object.assign(process.env, {
-  DATABASE_PATH: ":memory:",
+  DATABASE_PATH: join(root, "test.sqlite"),
   PROJECTS_ROOT: join(root, "projects"),
   CADDYFILE_PATH: join(root, "Caddyfile"),
   // Port fermé : un test ne doit jamais parler au vrai Caddy.
@@ -18,6 +18,8 @@ Object.assign(process.env, {
   ADMIN_PASSWORD: "mot-de-passe-de-test",
   SMTP_HOST: "",
   UPDATE_CHECK: "false",
+  // Comme pour Caddy : un test ne démarre jamais de vrai conteneur.
+  DOCKER_HOST: `unix://${join(root, "absent.sock")}`,
 });
 
 afterAll(() => rmSync(root, { recursive: true, force: true }));

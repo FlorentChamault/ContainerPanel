@@ -14,6 +14,12 @@ export function purgeExpiredSessions(now = Date.now()): void {
   }
 }
 
+// Pour une connexion qui dure (terminal) : la session existe-t-elle toujours ?
+export function isSessionOpen(id: string, now = Date.now()): boolean {
+  const expires = sessions.get(id)?.cookie.expires;
+  return sessions.has(id) && (!expires || new Date(expires).getTime() > now);
+}
+
 export function startSessionPurge(): void {
   setInterval(purgeExpiredSessions, PURGE_INTERVAL_MS).unref();
 }

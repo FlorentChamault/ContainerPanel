@@ -42,6 +42,7 @@ describe("toutes les routes", () => {
 
   it("exigent une connexion, sauf celles qui servent à se connecter", async () => {
     const open = new Set(["GET /health", "HEAD /health", "POST /api/auth/login", "POST /api/auth/login/code", "POST /api/auth/logout"]);
+    // « POST /api/webhooks/git/:id » n'est pas dans cette liste : sans signature, elle répond 401 aussi.
     for (const route of allRoutes()) {
       if (open.has(route)) continue;
       const [method, url] = route.split(" ") as ["GET", string];

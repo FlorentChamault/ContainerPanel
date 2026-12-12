@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ExternalLink, Hammer, Play, Plus, RefreshCw, RotateCw, ScrollText, Square, Trash2 } from "lucide-react";
-import type { Project, ProjectImageSummary, ProjectServicesMetrics, Service, VolumeSummary } from "@containerpanel/shared";
+import { ExternalLink, Hammer, Play, Plus, RefreshCw, Rocket, RotateCw, ScrollText, Square, SquareTerminal, Trash2 } from "lucide-react";
+import type { GitDeployment, Project, ProjectImageSummary, ProjectServicesMetrics, Service, VolumeSummary } from "@containerpanel/shared";
 import ProjectBackups from "../components/backups/ProjectBackups";
 import ComposeFileEditor from "../components/ComposeFileEditor";
 import EnvFileEditor from "../components/EnvFileEditor";
+import Deployments, { isActive } from "../components/git/Deployments";
+import GitPanel from "../components/git/GitPanel";
 import LineChart from "../components/LineChart";
 import NetworkPanel from "../components/NetworkPanel";
 import ProjectCaddyEditor from "../components/ProjectCaddyEditor";
@@ -40,6 +42,8 @@ import { extractCaddyDomains } from "../lib/caddyDomains";
 import { CHART } from "../lib/chartColors";
 import { formatBytes } from "../lib/format";
 
+const TerminalView = lazy(() => import("../components/TerminalView"));
+
 const POLL_MS = 5000;
 
 interface ServiceMetricSample {
@@ -50,14 +54,16 @@ interface ServiceMetricSample {
   netTxBps: number;
 }
 
-type MainTab = "containers" | "settings" | "backups" | "monitoring" | "logs";
+type MainTab = "containers" | "deployments" | "settings" | "backups" | "monitoring" | "logs" | "terminal";
 
 const TABS: { id: MainTab; label: string }[] = [
   { id: "containers", label: "Containers" },
+  { id: "deployments", label: "Déploiements" },
   { id: "settings", label: "Settings" },
   { id: "backups", label: "Sauvegardes" },
   { id: "monitoring", label: "Monitoring" },
   { id: "logs", label: "Logs" },
+  { id: "terminal", label: "Terminal" },
 ];
 
 export default function ProjectDetail() {
@@ -76,6 +82,7 @@ export default function ProjectDetail() {
   const [composePending, setComposePending] = useState(false);
   const [pulling, setPulling] = useState(false);
   const [pullResult, setPullResult] = useState<string | null>(null);
+  const [deployments, setDeployments] = useState<GitDeployment[]>([]);
   const [rebuilding, setRebuilding] = useState<string | null>(null);
   const [volumes, setVolumes] = useState<VolumeSummary[]>([]);
   const [images, setImages] = useState<ProjectImageSummary[]>([]);
@@ -86,6 +93,18 @@ export default function ProjectDetail() {
     if (!id) return;
     setServices(await api.get<Service[]>(`/api/projects/${id}/services`));
   }
+
+  const hasRepo = !!project?.repoUrl;
+  const refreshDeployments = useCallback(async () => {
+    if (id && hasRepo) setDeployments(await api.get<GitDeployment[]>(`/api/projects/${id}/deployments`));
+  }, [id, hasRepo]);
+
+  useEffect(() => {
+    setDeployments([]);
+    refreshDeployments().catch(() => {});
+    const interval = setInterval(() => refreshDeployments().catch(() => {}), POLL_MS);
+    return () => clearInterval(interval);
+  }, [refreshDeployments]);
 
   async function refreshServiceMetrics() {
     if (!id) return;
@@ -271,6 +290,18 @@ export default function ProjectDetail() {
     }
   }
 
+  async function handleDeploy() {
+    setError(null);
+    setPullResult(null);
+    try {
+      await api.post<GitDeployment>(`/api/projects/${id}/deployments`);
+      await refreshDeployments();
+      setMainTab("deployments");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Erreur lors du déploiement.");
+    }
+  }
+
   if (!project) return <Loading />;
 
   const hasChildren = allProjects.some((p) => p.parentId === project.id);
@@ -282,15 +313,16 @@ export default function ProjectDetail() {
   const running = services.filter((s) => s.status === "running").length;
   const unhealthy = services.filter((s) => s.health === "unhealthy").length;
   const stackTone = runningTone(running, services.length, unhealthy);
-  const deploying = services.some((s) => s.deployment?.state === "running");
+  const activeDeployment = deployments.find(isActive);
+  const deploying = !!activeDeployment || services.some((s) => s.deployment?.state === "running");
 
-  function openLogs(serviceName: string) {
+  function openService(tab: "logs" | "terminal", serviceName: string) {
     setSelectedService(serviceName);
-    setMainTab("logs");
+    setMainTab(tab);
   }
 
   const SERVICE_GRID =
-    "grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,.7fr)_minmax(0,.8fr)_minmax(0,.8fr)_164px] items-center gap-3";
+    "grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,.7fr)_minmax(0,.8fr)_minmax(0,.8fr)_196px] items-center gap-3";
 
   return (
     <div className="space-y-5">
@@ -330,14 +362,20 @@ export default function ProjectDetail() {
         </div>
         <div className="flex items-center gap-2">
           {project.repoUrl && (
-            <Button
-              onClick={handlePull}
-              disabled={pulling}
-              title="git pull --ff-only (refuse tout ce qui n'est pas un fast-forward propre)"
-            >
-              <RefreshCw size={13} className={pulling ? "animate-spin" : ""} />
-              {pulling ? "Rafraîchissement…" : "Rafraîchir (git pull)"}
-            </Button>
+            <>
+              <Button
+                onClick={handlePull}
+                disabled={pulling || deploying}
+                title="Récupère le code sans toucher aux conteneurs (git pull --ff-only)"
+              >
+                <RefreshCw size={13} className={pulling ? "animate-spin" : ""} />
+                {pulling ? "Rafraîchissement…" : "git pull"}
+              </Button>
+              <Button onClick={handleDeploy} disabled={deploying} title="Récupère le code, construit ce qui a changé et recrée les services concernés">
+                <Rocket size={13} className={activeDeployment ? "animate-pulse" : ""} />
+                {activeDeployment ? "Déploiement en cours…" : "Déployer"}
+              </Button>
+            </>
           )}
           <ButtonLink to={`/projects/${id}/services/new`} variant="primary">
             <Plus size={14} strokeWidth={2.5} />
@@ -348,7 +386,7 @@ export default function ProjectDetail() {
 
       {pullResult !== null && <CodeBlock>{pullResult}</CodeBlock>}
 
-      <Tabs tabs={TABS} value={mainTab} onChange={setMainTab} />
+      <Tabs tabs={TABS.filter((t) => t.id !== "deployments" || hasRepo)} value={mainTab} onChange={setMainTab} />
 
       {error && <ErrorText>{error}</ErrorText>}
 
@@ -483,8 +521,11 @@ export default function ProjectDetail() {
                             <Play size={14} />
                           </IconButton>
                         )}
-                        <IconButton label="Logs" onClick={() => openLogs(s.name)}>
+                        <IconButton label="Logs" onClick={() => openService("logs", s.name)}>
                           <ScrollText size={14} />
+                        </IconButton>
+                        <IconButton label="Terminal" onClick={() => openService("terminal", s.name)} disabled={!isRunning}>
+                          <SquareTerminal size={14} />
                         </IconButton>
                         <IconButton label="Supprimer le service" tone="danger" onClick={() => handleDeleteService(s.name)} disabled={busy}>
                           <Trash2 size={14} />
@@ -580,9 +621,13 @@ export default function ProjectDetail() {
         </div>
       )}
 
+      {/* ---------- Déploiements ---------- */}
+      {mainTab === "deployments" && id && <Deployments projectId={id} deployments={deployments} />}
+
       {/* ---------- Settings ---------- */}
       {mainTab === "settings" && id && (
         <div className="space-y-5">
+          {hasRepo && <GitPanel projectId={id} onRepoChange={(repoUrl) => setProject((p) => p && { ...p, repoUrl })} />}
           <EnvFileEditor projectId={id} />
           <ProjectCaddyEditor projectId={id} />
           <ComposeFileEditor projectId={id} />
@@ -674,8 +719,8 @@ export default function ProjectDetail() {
       {/* ---------- Sauvegardes ---------- */}
       {mainTab === "backups" && id && <ProjectBackups projectId={id} projectName={project.name} />}
 
-      {/* ---------- Monitoring & Logs ---------- */}
-      {(mainTab === "monitoring" || mainTab === "logs") &&
+      {/* ---------- Monitoring, Logs & Terminal ---------- */}
+      {(mainTab === "monitoring" || mainTab === "logs" || mainTab === "terminal") &&
         (services.length === 0 ? (
           <Panel>
             <EmptyState>Aucun service.</EmptyState>
@@ -710,6 +755,12 @@ export default function ProjectDetail() {
                   format={(v) => `${formatBytes(v)}/s`}
                 />
               </div>
+            )}
+
+            {mainTab === "terminal" && id && selectedService && (
+              <Suspense fallback={<Loading />}>
+                <TerminalView projectId={id} service={selectedService} />
+              </Suspense>
             )}
 
             {mainTab === "logs" && (

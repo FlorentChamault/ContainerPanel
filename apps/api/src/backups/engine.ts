@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { eq } from "drizzle-orm";
 import type { ProjectBackupInfo, ProjectBackupSettings, RestoreRequest, SnapshotContent } from "@containerpanel/shared";
@@ -252,8 +252,7 @@ export async function backupPanel(destinations: Destination[], trigger: "schedul
       [join(config.backupDir, "config.json"), "backup-config.json"],
     ];
     for (const [source, name] of optional) if (existsSync(source)) copyFileSync(source, join(staging, name));
-    const ssh = join(dirname(config.databasePath), "ssh");
-    if (existsSync(ssh)) cpSync(ssh, join(staging, "ssh"), { recursive: true });
+    if (existsSync(config.sshDir)) cpSync(config.sshDir, join(staging, "ssh"), { recursive: true });
     if (existsSync(config.secretsDir)) cpSync(config.secretsDir, join(staging, "secrets"), { recursive: true });
     return await sendToDestinations(
       destinations,

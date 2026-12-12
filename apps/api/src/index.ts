@@ -6,6 +6,7 @@ import { config } from "./config.js";
 import { migrate } from "./db/migrate.js";
 import { startMetricsCollector } from "./metrics/collector.js";
 import { cleanupInterruptedRollovers } from "./projects/deployments.js";
+import { resumeDeployments } from "./projects/gitDeploy.js";
 import { migrateNestedLayout } from "./projects/paths.js";
 import { migrateServiceRoutesToProjectCaddy } from "./proxy/migrateServiceRoutes.js";
 import { migrateProjectCaddyFiles } from "./proxy/migrateProjectCaddyFiles.js";
@@ -23,6 +24,7 @@ await migrateServiceRoutesToProjectCaddy(app.log);
 // le Caddyfile principal n'est alors pas modifié et l'erreur est journalisée.
 await syncCaddyImports().catch((err) => app.log.warn(err, "synchronisation des imports Caddy des projets échouée"));
 await cleanupInterruptedRollovers(app.log).catch((err) => app.log.warn(err, "nettoyage des remplacements interrompus échoué"));
+resumeDeployments(app.log);
 startMetricsCollector(app.log);
 startUpdateChecker(app.log);
 startSessionPurge();

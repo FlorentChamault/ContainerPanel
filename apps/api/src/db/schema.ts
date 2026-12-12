@@ -103,3 +103,22 @@ export const auditLog = sqliteTable("audit_log", {
   ok: integer("ok", { mode: "boolean" }).notNull(),
   status: integer("status").notNull(),
 });
+
+// Historique des déploiements depuis Git. La sortie des commandes est dans un
+// fichier à part (voir projects/gitDeploy.ts) : elle peut contenir des secrets.
+export const gitDeployments = sqliteTable("git_deployments", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id").notNull(),
+  trigger: text("trigger", { enum: ["webhook", "manual"] }).notNull(),
+  status: text("status", { enum: ["queued", "running", "success", "failed"] }).notNull(),
+  step: text("step").notNull().default(""),
+  branch: text("branch"),
+  previousCommit: text("previous_commit"),
+  commit: text("commit_sha"),
+  subject: text("subject"),
+  author: text("author"),
+  message: text("message"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  startedAt: integer("started_at", { mode: "timestamp_ms" }),
+  finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+});

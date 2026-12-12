@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import type { ContainersSummary } from "@containerpanel/shared";
 import { db } from "../db/client.js";
 import { projects } from "../db/schema.js";
-import { readComposeDoc } from "../projects/compose.js";
+import { readComposeDocs } from "../projects/compose.js";
 import { dockerEnv } from "../projects/dockerEnv.js";
 import { resolveProjectDir } from "../projects/paths.js";
 
@@ -84,7 +84,7 @@ export async function getContainersSummary(): Promise<ContainersSummary> {
       // Services déclarés mais jamais créés : absents de `docker ps`, mais
       // comptés dans le total comme sur la page projet (statut "non créé").
       try {
-        for (const name of Object.keys(readComposeDoc(dir).services ?? {})) {
+        for (const name of readComposeDocs(dir).flatMap((doc) => Object.keys(doc.services))) {
           if (!services.has(name)) services.set(name, { running: false, unhealthy: false });
         }
       } catch {

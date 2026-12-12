@@ -14,7 +14,7 @@ import { activeRequests } from "../proxy/caddy.js";
 import { readProjectCaddyfile } from "../proxy/projectCaddyfile.js";
 import { redirectPorts } from "../proxy/sync.js";
 import { type ComposeConfigService, type ServiceSummary, listServices } from "./compose.js";
-import { clearDeployment, finishDeployment, getDeployment, isDeploying, setDeployment } from "./deploymentState.js";
+import { clearDeployment, finishDeployment, getDeployment, isDeploying, isReplacing, setDeployment } from "./deploymentState.js";
 import { dockerEnv } from "./dockerEnv.js";
 import { resolveProjectDir } from "./paths.js";
 import { allocatePort } from "./ports.js";
@@ -163,22 +163,23 @@ export async function stackRollover(project: Project): Promise<{ rollover: strin
 
 interface ContainerInspect {
   Image: string;
+  Created: string;
   RestartCount: number;
-  State: { Status: string; ExitCode: number; Health?: { Status: string; Log?: { Output: string }[] | null } };
+  State: { Status: string; ExitCode: number; StartedAt: string; Health?: { Status: string; Log?: { Output: string }[] | null } };
   Config: { Image: string; Healthcheck?: { Interval?: number; Timeout?: number; StartPeriod?: number; Retries?: number } };
 }
 
-const inspect = async (container: string) => (JSON.parse(await docker(["inspect", container])) as ContainerInspect[])[0];
+export const inspect = async (container: string) => (JSON.parse(await docker(["inspect", container])) as ContainerInspect[])[0];
 
 // Durées du healthcheck en nanosecondes ; 0 ou absent = valeur par défaut de Docker.
-function healthTimeoutMs(hc: ContainerInspect["Config"]["Healthcheck"]): number {
+export function healthTimeoutMs(hc: ContainerInspect["Config"]["Healthcheck"]): number {
   const ms = (ns: number | undefined, fallback: number) => (ns ? ns / 1e6 : fallback);
   const attempts = (hc?.Retries || 3) + 2;
   const worst = ms(hc?.StartPeriod, 0) + attempts * (ms(hc?.Interval, 30_000) + ms(hc?.Timeout, 30_000));
   return Math.min(Math.max(worst, 120_000), 15 * 60_000);
 }
 
-async function failureDetail(container: string, reason: string): Promise<string> {
+export async function failureDetail(container: string, reason: string): Promise<string> {
   const state = await inspect(container).catch(() => null);
   const check = state?.State.Health?.Log?.at(-1)?.Output?.trim();
   const { stdout, stderr } = await execFileAsync("docker", ["logs", "--tail", "15", container], { env: dockerEnv }).catch(() => ({
@@ -255,7 +256,14 @@ async function removeContainer(container: string): Promise<void> {
 const temporaryContainers = async (project: Project, service: string) =>
   (await docker(["ps", "-aq", "--filter", `label=${LABEL}=${config.systemdUnitPrefix}/${project.id}/${service}`])).split("\n").filter(Boolean);
 
-async function rollover(project: Project, service: string, options: { build: boolean; recreate: boolean }): Promise<void> {
+interface RolloverOptions {
+  build: boolean;
+  // L'image vient d'être construite par l'appelant (déploiement depuis Git).
+  built?: boolean;
+  recreate: boolean;
+}
+
+async function rollover(project: Project, service: string, options: RolloverOptions): Promise<void> {
   const dir = resolveProjectDir(project);
   const step = (text: string) => setDeployment(project.id, service, text);
 
@@ -335,7 +343,7 @@ async function rollover(project: Project, service: string, options: { build: boo
     if (temporary) await removeContainer(temporary);
     // Le tag pointe déjà sur l'image défectueuse : le prochain démarrage du
     // service l'utiliserait. On le remet sur celle qui tourne.
-    if (options.build) await docker(["tag", before.Image, before.Config.Image]).catch(() => {});
+    if (options.build || options.built) await docker(["tag", before.Image, before.Config.Image]).catch(() => {});
     throw new Error(`L'ancienne version continue de tourner, rien n'a été remplacé.\n${message}`);
   } finally {
     if (!switched) for (const port of redirect.values()) reservedPorts.delete(port);
@@ -348,7 +356,7 @@ async function rollover(project: Project, service: string, options: { build: boo
 //   dès qu'il répond ; s'il ne répond pas, le temporaire continue de servir.
 // - "stopping" : le service va être arrêté ou supprimé, le temporaire aussi.
 export async function discardTemporary(project: Project, reason: "started" | "stopping", service?: string): Promise<void> {
-  if (isDeploying(project.id)) return;
+  if (isReplacing(project.id)) return;
   const dir = resolveProjectDir(project);
   for (const { name, definition } of await listServices(dir)) {
     if (service !== undefined && name !== service) continue;
@@ -364,15 +372,24 @@ export async function discardTemporary(project: Project, reason: "started" | "st
   }
 }
 
-async function runRollover(project: Project, service: string, options: { build: boolean; recreate: boolean }, log: Log): Promise<boolean> {
+export async function replaceService(project: Project, service: string, options: RolloverOptions): Promise<void> {
+  setDeployment(project.id, service, "Démarrage");
   try {
     await rollover(project, service, options);
     finishDeployment(project.id, service, "success", null);
+  } catch (err) {
+    finishDeployment(project.id, service, "failed", (err as Error).message);
+    throw err;
+  }
+}
+
+async function runRollover(project: Project, service: string, options: RolloverOptions, log: Log): Promise<boolean> {
+  try {
+    await replaceService(project, service, options);
     return true;
   } catch (err) {
     const message = (err as Error).message;
     log.warn({ project: project.slug, service, message }, "remplacement sans coupure échoué");
-    finishDeployment(project.id, service, "failed", message);
     logEvent("warning", `Remplacement échoué : ${project.name}/${service}`, message);
     return false;
   }
@@ -380,7 +397,7 @@ async function runRollover(project: Project, service: string, options: { build: 
 
 // À appeler avant toute action sur les conteneurs d'un projet.
 export function assertAvailable(project: Project): void {
-  if (isDeploying(project.id)) throw new DeploymentRequestError("Un remplacement est déjà en cours dans ce projet.");
+  if (isDeploying(project.id)) throw new DeploymentRequestError("Un déploiement ou un remplacement est déjà en cours dans ce projet.");
   if (isRestoring(project.slug)) throw new DeploymentRequestError("Une restauration de ce projet est en cours.");
 }
 

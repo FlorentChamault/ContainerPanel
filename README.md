@@ -5,11 +5,14 @@ Panel web auto-hébergé pour gérer ses projets Docker personnels (PHP, Node.js
 ## Fonctionnalités
 
 - **Projets.** Un projet est un dossier avec son `docker-compose.yml` et peut contenir plusieurs services.
-  - On le crée vide, à partir d'un modèle par langage, ou depuis un dépôt git. Le bouton « Rafraîchir » fait un `git pull`, en avance rapide uniquement.
+  - On le crée vide, à partir d'un modèle par langage, ou depuis un dépôt git. Les dépôts privés s'ouvrent avec une clé de déploiement ou un jeton propre au projet.
   - Les projets peuvent être regroupés sous un projet parent, avec un réseau Docker partagé.
 - **Services.**
   - Démarrer, arrêter, redémarrer, reconstruire et supprimer, service par service ou pour toute la stack.
   - Logs en direct, CPU et mémoire par service, images et volumes du projet.
+  - Terminal dans le navigateur, pour ouvrir un shell dans un conteneur sans passer par SSH.
+- **Déploiement depuis Git.** Un `git push` sur GitHub, GitLab, Gitea ou Forgejo met le projet à jour : seuls les services concernés sont recréés, et chaque déploiement garde son commit, son résultat et son journal (voir [`docs/deployments.md`](docs/deployments.md)).
+- **Catalogue de services.** PostgreSQL, MySQL, Redis et stockage S3 en un clic, avec mots de passe générés, volume et healthcheck (voir [`docs/services.md`](docs/services.md)).
 - **Domaines et HTTPS.** Chaque projet a son fichier Caddy, importé par le Caddyfile principal. La configuration est validée avant d'être appliquée à chaud, avec un certificat TLS automatique.
 - **Édition en ligne** du `.env`, du `docker-compose.yml` et de la configuration Caddy. Chaque fichier est vérifié et comparé à la version actuelle avant d'être enregistré, et les secrets du `.env` restent masqués.
 - **Sécurité.** Double authentification (TOTP), blocage après plusieurs échecs de connexion, et journal d'audit des connexions et des actions (voir [`docs/security.md`](docs/security.md)).
@@ -61,7 +64,7 @@ pnpm dev:web            # http://localhost:5173
 pnpm typecheck && pnpm test && pnpm build
 ```
 
-Les tests (Vitest) tournent avec une base SQLite en mémoire, sans Docker ni Caddy. Ceux qui vérifient un `docker-compose.yml` demandent la commande `docker compose` et sont ignorés si elle est absente.
+Les tests (Vitest) tournent avec une base SQLite temporaire, sans démon Docker ni Caddy. Ils demandent `git` et `ssh-keygen`. Ceux qui vérifient un `docker-compose.yml` demandent la commande `docker compose` et sont ignorés si elle est absente.
 
 ## Licence
 

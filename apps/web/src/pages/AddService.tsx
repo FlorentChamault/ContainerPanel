@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { DEFAULT_APP_PORT, DEFAULT_VERSION, TYPE_VERSIONS, type ProjectType } from "@containerpanel/shared";
+import { CATALOG, DEFAULT_APP_PORT, DEFAULT_VERSION, TYPE_VERSIONS, type CatalogId, type ProjectType } from "@containerpanel/shared";
+import CatalogForm from "../components/CatalogForm";
 import SshKeyBox from "../components/SshKeyBox";
-import { Button, ErrorText, Field, Input, PageHeader, Select } from "../components/ui";
+import { Button, ErrorText, Field, Input, PageHeader, SectionTitle, Select } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 
 const TYPES: { value: ProjectType; label: string; description: string }[] = [
@@ -16,6 +17,7 @@ export default function AddService() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [type, setType] = useState<ProjectType | null>(null);
+  const [catalogId, setCatalogId] = useState<CatalogId | null>(null);
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
   const [repoUrl, setRepoUrl] = useState("");
@@ -52,21 +54,24 @@ export default function AddService() {
     }
   }
 
+  if (id && catalogId) return <CatalogForm projectId={id} template={catalogId} onBack={() => setCatalogId(null)} />;
+
   if (!type) {
     return (
       <div>
-        <PageHeader title="Quel type de service voulez-vous ajouter ?" />
+        <PageHeader title="Quel service voulez-vous ajouter ?" />
+        <SectionTitle hint="votre code, dans un conteneur">Application</SectionTitle>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {TYPES.map((t) => (
-            <button
-              key={t.value}
-              type="button"
-              onClick={() => selectType(t.value)}
-              className="rounded-md border border-slate-800 bg-slate-900 p-3.5 text-left transition-colors hover:border-accent/60 hover:bg-row-hover"
-            >
-              <div className="font-semibold">{t.label}</div>
-              <div className="mt-1 font-mono text-[11px] text-slate-400">{t.description}</div>
-            </button>
+            <Choice key={t.value} label={t.label} description={t.description} onClick={() => selectType(t.value)} />
+          ))}
+        </div>
+        <div className="mt-6">
+          <SectionTitle hint="prêt à l'emploi, mots de passe générés">Base de données et stockage</SectionTitle>
+        </div>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {(Object.keys(CATALOG) as CatalogId[]).map((key) => (
+            <Choice key={key} label={CATALOG[key].label} description={CATALOG[key].description} onClick={() => setCatalogId(key)} />
           ))}
         </div>
       </div>
@@ -149,5 +154,18 @@ export default function AddService() {
         </div>
       </form>
     </div>
+  );
+}
+
+function Choice({ label, description, onClick }: { label: string; description: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="rounded-md border border-slate-800 bg-slate-900 p-3.5 text-left transition-colors hover:border-accent/60 hover:bg-row-hover"
+    >
+      <div className="font-semibold">{label}</div>
+      <div className="mt-1 font-mono text-[11px] text-slate-400">{description}</div>
+    </button>
   );
 }

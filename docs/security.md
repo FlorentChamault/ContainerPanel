@@ -52,6 +52,17 @@ Seules les valeurs manifestement sans risque restent visibles (nombres, `true`/`
 
 **Limite :** un secret écrit directement dans le `docker-compose.yml` n'est pas masqué. Placez-le dans le `.env` et écrivez `${NOM}` dans le compose.
 
+Les réglages du panel (`ADMIN_PASSWORD`, `SESSION_SECRET`…) ne sont jamais transmis aux projets. Un `docker-compose.yml` qui utilise `${ADMIN_PASSWORD}` reçoit la valeur du `.env` de son projet.
+
+## Demandes venues d'un autre site
+
+Une action envoyée par une page qui n'est pas celle du panel est refusée (403), même si vous êtes connecté et même si cette page est sur un sous-domaine voisin, comme un projet hébergé ici. Si vous placez un autre proxy devant Caddy, il doit conserver l'en-tête `Host` d'origine, sinon toutes les actions sont refusées.
+
+## Terminal et webhooks
+
+- **Terminal :** il donne un shell dans un conteneur, avec les droits de ce conteneur. Chaque ouverture est notée dans le journal d'audit ; les commandes tapées ne le sont pas. Il se ferme quand la session du panel est fermée.
+- **Webhooks Git :** `/api/webhooks/git/…` est, avec la connexion, la seule adresse du panel qui répond sans session. Chaque appel doit prouver qu'il connaît le secret du projet, et ne peut que déclencher le déploiement de la branche déjà suivie. Quiconque peut pousser sur cette branche peut exécuter du code sur le serveur : protégez-la dans GitHub ou GitLab.
+
 ## Où sont les secrets du panel
 
-Dans `data/secrets/` (double authentification, notifications) et `data/restic/` (sauvegardes), lisibles par le seul utilisateur du panel. Ils sont inclus dans la sauvegarde du panel, qui est chiffrée.
+Dans `data/secrets/` (double authentification, notifications, jetons Git et secrets de webhook), `data/ssh/` (clés SSH du panel et des projets) et `data/restic/` (sauvegardes), lisibles par le seul utilisateur du panel. Ils sont inclus dans la sauvegarde du panel, qui est chiffrée.

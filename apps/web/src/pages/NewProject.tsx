@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import type { Project, WordPressWizardResult } from "@containerpanel/shared";
-import SshKeyBox from "../components/SshKeyBox";
+import type { GitAccessInput, Project, WordPressWizardResult } from "@containerpanel/shared";
+import RepoAccess from "../components/git/RepoAccess";
 import { Button, Checkbox, CodeBlock, ErrorText, Field, Input, PageHeader, Segmented, Select, StatusDot } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 
@@ -34,6 +34,7 @@ function StandardForm() {
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const [repoUrl, setRepoUrl] = useState("");
+  const [access, setAccess] = useState<GitAccessInput>({ type: "server" });
   const [parentId, setParentId] = useState("");
   const [isGroup, setIsGroup] = useState(false);
   const [topLevelProjects, setTopLevelProjects] = useState<Project[]>([]);
@@ -52,6 +53,7 @@ function StandardForm() {
       const project = await api.post<{ id: string }>("/api/projects", {
         name,
         repoUrl: repoUrl || undefined,
+        access: repoUrl ? access : undefined,
         parentId: isGroup ? undefined : parentId || undefined,
         isGroup: isGroup || undefined,
       });
@@ -82,7 +84,7 @@ function StandardForm() {
           onChange={(e) => setRepoUrl(e.target.value)}
         />
       </Field>
-      <SshKeyBox collapsedByDefault />
+      {repoUrl && <RepoAccess repoUrl={repoUrl} access={access} onChange={setAccess} />}
 
       <div className="space-y-1">
         <Checkbox
@@ -116,7 +118,7 @@ function StandardForm() {
         </Field>
       )}
 
-      {error && <ErrorText>{error}</ErrorText>}
+      {error && <ErrorText pre>{error}</ErrorText>}
       <p className="text-[11.5px] text-slate-400">
         La création provisionne uniquement l'espace du projet (dossier, éventuel clone). Vous ajouterez ensuite un ou
         plusieurs services depuis la page du projet.

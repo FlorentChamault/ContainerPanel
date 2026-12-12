@@ -28,6 +28,11 @@ export const config = {
   // Secrets saisis dans le panel (double authentification, webhooks) : fichiers
   // 0600, hors de la base SQLite qui est lisible par tous.
   secretsDir: resolve(join(dirname(projectsRoot), "secrets")),
+  // Clés SSH (celle du panel et celles des projets) : chemin absolu, git s'exécute
+  // dans le dossier du projet.
+  sshDir: resolve(join(dirname(process.env.DATABASE_PATH ?? "./data/containerpanel.sqlite"), "ssh")),
+  // Sortie des déploiements depuis Git, un fichier 0600 par déploiement.
+  deploymentLogsDir: resolve(join(dirname(projectsRoot), "deployments")),
   resticImage: process.env.RESTIC_IMAGE ?? "restic/restic:0.19.1",
   caddyAdminUrl: process.env.CADDY_ADMIN_URL ?? "http://127.0.0.1:2019",
   caddyfilePath: process.env.CADDYFILE_PATH ?? "/etc/caddy/Caddyfile",

@@ -5,6 +5,8 @@ import Handlebars from "handlebars";
 import type { ProjectType } from "@containerpanel/shared";
 import { config } from "../config.js";
 import { cloneRepo } from "./git.js";
+import type { GitAccess } from "./gitAccess.js";
+import { excludeFromGit } from "./gitExclude.js";
 
 // apps/api/{src,dist}/projects/generator.{ts,js} -> repo root est 4 niveaux au-dessus.
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
@@ -22,19 +24,21 @@ export function projectDir(slug: string, parentSlug?: string | null): string {
 export async function createProjectWorkspace(params: {
   slug: string;
   parentSlug?: string | null;
-  repoUrl?: string;
+  repo?: { url: string; access: GitAccess };
 }): Promise<string> {
   const dir = projectDir(params.slug, params.parentSlug);
   // Le parent du dossier cible doit exister avant un git clone (git ne crée
   // pas les répertoires intermédiaires, contrairement à mkdir -p).
   mkdirSync(dirname(dir), { recursive: true });
 
-  if (params.repoUrl) {
+  if (params.repo) {
     // git clone crée lui-même le dossier cible — il doit être absent ou vide.
-    await cloneRepo(params.repoUrl, dir);
+    await cloneRepo(params.repo.url, dir, params.repo.access);
   } else {
     mkdirSync(dir, { recursive: true });
   }
+  // Sous-projet d'un projet lui-même cloné depuis git.
+  excludeFromGit(dirname(dir), `${params.slug}/`);
   return dir;
 }
 
@@ -44,12 +48,12 @@ export async function scaffoldServiceCode(params: {
   type: ProjectType;
   name: string;
   appPort?: number;
-  repoUrl?: string;
+  repo?: { url: string; access: GitAccess };
 }): Promise<void> {
   const codeDir = join(params.projectRoot, params.path);
 
-  if (params.repoUrl) {
-    await cloneRepo(params.repoUrl, codeDir);
+  if (params.repo) {
+    await cloneRepo(params.repo.url, codeDir, params.repo.access);
     return;
   }
 

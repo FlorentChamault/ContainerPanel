@@ -9,9 +9,12 @@ import {
   DEFAULT_APP_PORT,
   createProjectSchema,
   createServiceSchema,
+  installCatalogSchema,
+  repoAccessSchema,
   saveFileSchema,
   updateProjectSchema,
   wordpressWizardSchema,
+  type CatalogOptions,
 } from "@containerpanel/shared";
 import { requireAuth } from "../auth/guard.js";
 import { db } from "../db/client.js";
@@ -19,8 +22,8 @@ import { projectBackupSettings, projects, serviceSettings } from "../db/schema.j
 import { readProjectCaddyfile, writeProjectCaddyfile } from "../proxy/projectCaddyfile.js";
 import { saveProjectCaddyfile, syncCaddyImports } from "../proxy/sync.js";
 import {
+  addService,
   composeDownAll,
-  composeFileExists,
   composeFlushAll,
   composeRebuildAll,
   composeRestartAll,
@@ -28,8 +31,9 @@ import {
   listProjectImages,
   listProjectVolumes,
   listServices,
-  readComposeDoc,
   readComposeFileRaw,
+  readOverrideRaw,
+  removeServiceDefinition,
   serviceContainerId,
   serviceLogs,
   pruneProjectImages,
@@ -38,10 +42,10 @@ import {
   serviceRestart,
   serviceStop,
   serviceUp,
-  writeComposeDoc,
   writeComposeFileRaw,
 } from "./compose.js";
-import { isDeploying } from "./deploymentState.js";
+import { CatalogError, installCatalogService } from "./catalog.js";
+import { isDeploying, trackOperation } from "./deploymentState.js";
 import {
   assertAvailable,
   describeServices,
@@ -57,6 +61,9 @@ import { maskEnv, unmaskEnv } from "./envFile.js";
 import { FILE_CHANGED, editedFile, fileVersion } from "./fileVersion.js";
 import { createProjectWorkspace, scaffoldServiceCode } from "./generator.js";
 import { pullRepo } from "./git.js";
+import { type GitAccess, deleteGitSecrets, readGitSecrets, resolveAccess, writeGitSecrets } from "./gitAccess.js";
+import { deleteProjectDeployments } from "./gitDeploy.js";
+import { excludeFromGit } from "./gitExclude.js";
 import { createNetwork, networkInfo, removeNetwork, sharedNetworkName } from "./network.js";
 import { resolveProjectDir } from "./paths.js";
 import { allocatePort, checkPortConflicts } from "./ports.js";
@@ -64,6 +71,8 @@ import { buildServiceDefinition } from "./serviceTemplates.js";
 import { uniqueSlug } from "./slug.js";
 import { provisionWordPress } from "./templates/wordpress.js";
 import { checkProjectFiles, composeError } from "./validate.js";
+
+const DEPLOYING = "Un déploiement ou un remplacement est en cours dans ce projet.";
 
 function hasChildren(projectId: string): boolean {
   return Boolean(db.select({ id: projects.id }).from(projects).where(eq(projects.parentId, projectId)).get());
@@ -151,6 +160,16 @@ export async function projectRoutes(app: FastifyInstance) {
     }
     const { name, repoUrl, parentId, isGroup } = parsed.data;
     request.auditTarget = name;
+    let access: GitAccess = { type: "server" };
+    if (repoUrl && parsed.data.access) {
+      const repo = repoAccessSchema.safeParse({ repoUrl, access: parsed.data.access });
+      if (!repo.success) return reply.code(400).send({ error: repo.error.issues[0]?.message ?? "Requête invalide." });
+      try {
+        access = resolveAccess(repo.data);
+      } catch (err) {
+        return reply.code(400).send({ error: (err as Error).message });
+      }
+    }
 
     let parentSlug: string | null = null;
     if (parentId) {
@@ -163,8 +182,9 @@ export async function projectRoutes(app: FastifyInstance) {
     const id = randomUUID();
 
     try {
-      const dir = await createProjectWorkspace({ slug, parentSlug, repoUrl });
+      const dir = await createProjectWorkspace({ slug, parentSlug, repo: repoUrl ? { url: repoUrl, access } : undefined });
       writeProjectCaddyfile(dir, "");
+      if (access.type !== "server") writeGitSecrets(id, { access });
     } catch (err) {
       return reply.code(500).send({ error: `Échec de la création du projet : ${(err as Error).message}` });
     }
@@ -212,12 +232,14 @@ export async function projectRoutes(app: FastifyInstance) {
     // s'il change, on déplace le dossier sur disque avant de toucher la DB,
     // pour ne jamais laisser DB et filesystem incohérents.
     if (parentId !== undefined && parentId !== project.parentId) {
+      if (isDeploying(project.id)) return reply.code(409).send({ error: DEPLOYING });
       const oldDir = resolveProjectDir(project);
       const newDir = resolveProjectDir({ slug: project.slug, parentId });
       if (existsSync(oldDir) && oldDir !== newDir) {
         try {
           await mkdir(dirname(newDir), { recursive: true });
           await rename(oldDir, newDir);
+          excludeFromGit(dirname(newDir), `${project.slug}/`);
         } catch (err) {
           return reply.code(500).send({ error: `Échec du déplacement du dossier du projet : ${(err as Error).message}` });
         }
@@ -242,13 +264,13 @@ export async function projectRoutes(app: FastifyInstance) {
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
 
     const dir = resolveProjectDir(project);
-    if (isDeploying(project.id)) return reply.code(409).send({ error: "Un remplacement est en cours dans ce projet." });
+    const children = db.select().from(projects).where(eq(projects.parentId, id)).all();
+    if ([project, ...children].some((p) => isDeploying(p.id))) return reply.code(409).send({ error: DEPLOYING });
     await discardTemporary(project, "stopping").catch((err) => app.log.warn(err, "retrait des conteneurs temporaires échoué"));
 
     // Détacher les enfants AVANT de supprimer le dossier : leurs fichiers
     // sont physiquement imbriqués dedans (data/projects/<parent>/<enfant>/),
     // il faut les en sortir en premier ou ils partiraient avec.
-    const children = db.select().from(projects).where(eq(projects.parentId, id)).all();
     for (const child of children) {
       const oldChildDir = resolveProjectDir(child);
       const newChildDir = resolveProjectDir({ slug: child.slug, parentId: null });
@@ -269,6 +291,8 @@ export async function projectRoutes(app: FastifyInstance) {
     db.delete(projects).where(eq(projects.id, id)).run();
     db.delete(serviceSettings).where(eq(serviceSettings.projectId, id)).run();
     db.delete(projectBackupSettings).where(eq(projectBackupSettings.projectId, id)).run();
+    deleteProjectDeployments(id);
+    deleteGitSecrets(id);
     await syncCaddyImports().catch((err) => app.log.warn(err, "retrait de l'import Caddy du projet échoué, on continue le nettoyage"));
     await rm(dir, { recursive: true, force: true });
 
@@ -285,8 +309,10 @@ export async function projectRoutes(app: FastifyInstance) {
     if (conflicts.length > 0) return reply.code(409).send({ error: formatConflicts(conflicts) });
     try {
       assertAvailable(project);
-      await composeUpAll(resolveProjectDir(project));
-      await discardTemporary(project, "started");
+      await trackOperation(project.id, async () => {
+        await composeUpAll(resolveProjectDir(project));
+        await discardTemporary(project, "started");
+      });
     } catch (err) {
       return reply.code(500).send({ error: `Échec du démarrage : ${(err as Error).message}` });
     }
@@ -306,8 +332,10 @@ export async function projectRoutes(app: FastifyInstance) {
         requestStackRebuild(project, plan, app.log);
         return reply.code(202).send(await describeServices(project));
       }
-      await composeRebuildAll(resolveProjectDir(project));
-      await discardTemporary(project, "started");
+      await trackOperation(project.id, async () => {
+        await composeRebuildAll(resolveProjectDir(project));
+        await discardTemporary(project, "started");
+      });
     } catch (err) {
       return reply.code(500).send({ error: `Échec du rebuild : ${(err as Error).message}` });
     }
@@ -320,8 +348,10 @@ export async function projectRoutes(app: FastifyInstance) {
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
     try {
       assertAvailable(project);
-      await composeRestartAll(resolveProjectDir(project));
-      await discardTemporary(project, "started");
+      await trackOperation(project.id, async () => {
+        await composeRestartAll(resolveProjectDir(project));
+        await discardTemporary(project, "started");
+      });
     } catch (err) {
       return reply.code(500).send({ error: `Échec du redémarrage : ${(err as Error).message}` });
     }
@@ -335,8 +365,10 @@ export async function projectRoutes(app: FastifyInstance) {
     try {
       assertAvailable(project);
       // Avant : un conteneur temporaire resterait attaché au réseau du projet.
-      await discardTemporary(project, "stopping");
-      await composeDownAll(resolveProjectDir(project));
+      await trackOperation(project.id, async () => {
+        await discardTemporary(project, "stopping");
+        await composeDownAll(resolveProjectDir(project));
+      });
     } catch (err) {
       return reply.code(500).send({ error: `Échec de l'arrêt : ${(err as Error).message}` });
     }
@@ -349,8 +381,10 @@ export async function projectRoutes(app: FastifyInstance) {
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
     try {
       assertAvailable(project);
-      await discardTemporary(project, "stopping");
-      await composeFlushAll(resolveProjectDir(project));
+      await trackOperation(project.id, async () => {
+        await discardTemporary(project, "stopping");
+        await composeFlushAll(resolveProjectDir(project));
+      });
     } catch (err) {
       return reply.code(500).send({ error: `Échec du nettoyage : ${(err as Error).message}` });
     }
@@ -401,6 +435,7 @@ export async function projectRoutes(app: FastifyInstance) {
 
     try {
       writeFileSync(join(dir, ".env"), draft.content);
+      excludeFromGit(dir, ".env");
     } catch (err) {
       return reply.code(500).send({ error: `Échec de l'écriture du .env : ${(err as Error).message}` });
     }
@@ -413,7 +448,8 @@ export async function projectRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
-    return editedFile(readComposeFileRaw(resolveProjectDir(project)));
+    const dir = resolveProjectDir(project);
+    return { ...editedFile(readComposeFileRaw(dir)), override: readOverrideRaw(dir) || null };
   });
 
   app.post("/api/projects/:id/compose-file/check", async (request, reply) => {
@@ -553,7 +589,8 @@ export async function projectRoutes(app: FastifyInstance) {
       return reply.code(409).send({ error: "Ce projet n'a pas été créé depuis un dépôt Git." });
     }
     try {
-      const output = await pullRepo(resolveProjectDir(project));
+      assertAvailable(project);
+      const output = await trackOperation(project.id, () => pullRepo(resolveProjectDir(project), readGitSecrets(project.id).access));
       return { output };
     } catch (err) {
       return reply.code(409).send({ error: (err as Error).message });
@@ -590,29 +627,59 @@ export async function projectRoutes(app: FastifyInstance) {
     }
 
     const port = await allocatePort();
+    const isNewPath = !existsSync(join(dir, path));
 
     try {
-      await scaffoldServiceCode({ projectRoot: dir, path, type, name, appPort, repoUrl });
+      const repo = repoUrl ? { url: repoUrl, access: readGitSecrets(project.id).access } : undefined;
+      await scaffoldServiceCode({ projectRoot: dir, path, type, name, appPort, repo });
     } catch (err) {
       return reply.code(500).send({ error: `Échec de la récupération du code (${repoUrl ? "git clone" : "seed"}) : ${(err as Error).message}` });
     }
 
-    const doc = readComposeDoc(dir);
+    if (isNewPath) excludeFromGit(dir, `${path}/`);
+
     const serviceDef = buildServiceDefinition({ projectSlug: project.slug, serviceName: name, type, path, port, version, appPort });
 
     // Rattache automatiquement au réseau partagé du groupe (projet lui-même
     // s'il est un regroupement, sinon son parent) — uniquement s'il existe
-    // déjà (créé explicitement depuis la page du projet parent).
+    // déjà (créé explicitement depuis la page du projet parent). En plus du
+    // réseau du projet, sans lequel il ne joindrait pas les autres services.
     const network = await attachableNetwork(project);
-    if (network) {
-      serviceDef.networks = [network];
-      doc.networks = { ...(doc.networks ?? {}), [network]: { external: true } };
+    if (network) serviceDef.networks = ["default", network];
+    try {
+      await addService(project, dir, name, serviceDef, network ? { networks: { [network]: { external: true } } } : {});
+    } catch (err) {
+      return reply.code(409).send({ error: composeError((err as { stderr?: string }).stderr ?? (err as Error).message) });
     }
 
-    doc.services[name] = serviceDef;
-    writeComposeDoc(dir, doc, `cp-${project.slug}`);
-
     return reply.code(201).send((await describeServices(project)).find((s) => s.name === name));
+  });
+
+  // --- Catalogue (base de données, cache, stockage) ---------------------
+
+  app.get("/api/projects/:id/catalog", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const project = db.select().from(projects).where(eq(projects.id, id)).get();
+    if (!project) return reply.code(404).send({ error: "Projet introuvable." });
+    return { sharedNetwork: await attachableNetwork(project) } satisfies CatalogOptions;
+  });
+
+  app.post("/api/projects/:id/catalog", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const project = db.select().from(projects).where(eq(projects.id, id)).get();
+    if (!project) return reply.code(404).send({ error: "Projet introuvable." });
+    const parsed = installCatalogSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "Requête invalide." });
+    request.auditTarget = `${project.name} / ${parsed.data.name}`;
+    if (isDeploying(project.id)) return reply.code(409).send({ error: DEPLOYING });
+    try {
+      const network = await attachableNetwork(project);
+      const result = await trackOperation(project.id, () => installCatalogService(project, parsed.data, network));
+      // Contient les mots de passe générés.
+      return reply.code(201).header("cache-control", "no-store").send(result);
+    } catch (err) {
+      return reply.code(err instanceof CatalogError ? 409 : 500).send({ error: (err as Error).message });
+    }
   });
 
   app.post("/api/projects/:id/services/:name/start", async (request, reply) => {
@@ -623,8 +690,10 @@ export async function projectRoutes(app: FastifyInstance) {
     if (conflicts.length > 0) return reply.code(409).send({ error: formatConflicts(conflicts) });
     try {
       assertAvailable(project);
-      await serviceUp(resolveProjectDir(project), name);
-      await discardTemporary(project, "started", name);
+      await trackOperation(project.id, async () => {
+        await serviceUp(resolveProjectDir(project), name);
+        await discardTemporary(project, "started", name);
+      });
     } catch (err) {
       return reply.code(500).send({ error: `Échec du démarrage : ${(err as Error).message}` });
     }
@@ -643,8 +712,10 @@ export async function projectRoutes(app: FastifyInstance) {
         requestServiceRollover(project, name, "rebuild", app.log);
         return reply.code(202).send((await describeServices(project)).find((s) => s.name === name));
       }
-      await serviceRebuild(resolveProjectDir(project), name);
-      await discardTemporary(project, "started", name);
+      await trackOperation(project.id, async () => {
+        await serviceRebuild(resolveProjectDir(project), name);
+        await discardTemporary(project, "started", name);
+      });
     } catch (err) {
       return reply.code(500).send({ error: `Échec du rebuild : ${(err as Error).message}` });
     }
@@ -657,8 +728,10 @@ export async function projectRoutes(app: FastifyInstance) {
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
     try {
       assertAvailable(project);
-      await discardTemporary(project, "stopping", name);
-      await serviceStop(resolveProjectDir(project), name);
+      await trackOperation(project.id, async () => {
+        await discardTemporary(project, "stopping", name);
+        await serviceStop(resolveProjectDir(project), name);
+      });
     } catch (err) {
       return reply.code(500).send({ error: `Échec de l'arrêt : ${(err as Error).message}` });
     }
@@ -675,8 +748,10 @@ export async function projectRoutes(app: FastifyInstance) {
         requestServiceRollover(project, name, "restart", app.log);
         return reply.code(202).send((await describeServices(project)).find((s) => s.name === name));
       }
-      await serviceRestart(resolveProjectDir(project), name);
-      await discardTemporary(project, "started", name);
+      await trackOperation(project.id, async () => {
+        await serviceRestart(resolveProjectDir(project), name);
+        await discardTemporary(project, "started", name);
+      });
     } catch (err) {
       return reply.code(500).send({ error: `Échec du redémarrage : ${(err as Error).message}` });
     }
@@ -688,7 +763,7 @@ export async function projectRoutes(app: FastifyInstance) {
     const project = db.select().from(projects).where(eq(projects.id, id)).get();
     if (!project) return reply.code(404).send({ error: "Projet introuvable." });
     const dir = resolveProjectDir(project);
-    if (isDeploying(project.id)) return reply.code(409).send({ error: "Un remplacement est en cours dans ce projet." });
+    if (isDeploying(project.id)) return reply.code(409).send({ error: DEPLOYING });
 
     try {
       await discardTemporary(project, "stopping", name);
@@ -697,11 +772,7 @@ export async function projectRoutes(app: FastifyInstance) {
       app.log.warn(err, "docker compose rm failed, on continue le nettoyage");
     }
 
-    if (composeFileExists(dir)) {
-      const doc = readComposeDoc(dir);
-      delete doc.services[name];
-      writeComposeDoc(dir, doc, `cp-${project.slug}`);
-    }
+    removeServiceDefinition(project, dir, name);
     db.delete(serviceSettings).where(and(eq(serviceSettings.projectId, id), eq(serviceSettings.serviceName, name))).run();
 
     return reply.code(204).send();

@@ -5,6 +5,8 @@ import { promisify } from "node:util";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { type ServiceHealth, serviceHealthSchema } from "@containerpanel/shared";
 import { dockerEnv } from "./dockerEnv.js";
+import { isTracked } from "./git.js";
+import { excludeFromGit } from "./gitExclude.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -18,7 +20,7 @@ export interface ComposeService {
   working_dir?: string;
   volumes?: string[];
   environment?: string[];
-  command?: string;
+  command?: string | string[];
   ports?: string[];
   restart?: string;
   healthcheck?: { test: string[]; interval?: string; timeout?: string; retries?: number; start_period?: string };
@@ -47,6 +49,72 @@ export function readComposeDoc(projectDir: string): ComposeDoc {
   }
   const doc = parseYaml(readFileSync(composePath(projectDir), "utf-8")) as ComposeDoc | null;
   return doc ?? { services: {} };
+}
+
+// Chargé automatiquement par Compose en plus de docker-compose.yml. Le panel y
+// met les services qu'il ajoute à un projet dont le docker-compose.yml est suivi
+// par git : modifier celui-ci bloquerait toute mise à jour du dépôt.
+export const OVERRIDE_FILE = "docker-compose.override.yml";
+
+export function readOverrideRaw(projectDir: string): string {
+  const path = join(projectDir, OVERRIDE_FILE);
+  return existsSync(path) ? readFileSync(path, "utf-8") : "";
+}
+
+const readOverrideDoc = (projectDir: string): ComposeDoc | null => parseYaml(readOverrideRaw(projectDir)) as ComposeDoc | null;
+
+// Les deux fichiers, sans les fusionner : pour savoir ce qui est déclaré (noms,
+// ports), pas pour connaître la définition finale d'un service.
+export function readComposeDocs(projectDir: string): ComposeDoc[] {
+  return [readComposeDoc(projectDir), readOverrideDoc(projectDir)].filter((doc) => doc !== null).map((doc) => ({ ...doc, services: doc.services ?? {} }));
+}
+
+type Extras = Pick<ComposeDoc, "networks" | "volumes">;
+
+// Ajoute un service au projet et renvoie le nom du fichier modifié. Vérifié par
+// Compose une fois en place ; les fichiers d'origine sont remis s'il refuse.
+export async function addService(project: { slug: string }, dir: string, name: string, service: ComposeService, extras: Extras = {}): Promise<string> {
+  const useOverride = composeFileExists(dir) && (await isTracked(dir, "docker-compose.yml"));
+  const file = useOverride ? OVERRIDE_FILE : "docker-compose.yml";
+  if (useOverride && (await isTracked(dir, OVERRIDE_FILE))) {
+    throw new Error(`docker-compose.yml et ${OVERRIDE_FILE} viennent du dépôt Git : ajoutez ce service dans le dépôt.`);
+  }
+  const path = join(dir, file);
+  const previous = existsSync(path) ? readFileSync(path, "utf-8") : null;
+  const doc = (useOverride ? readOverrideDoc(dir) : readComposeDoc(dir)) ?? { services: {} };
+  doc.services = { ...doc.services, [name]: service };
+  for (const key of ["networks", "volumes"] as const) if (extras[key]) doc[key] = { ...doc[key], ...extras[key] } as never;
+
+  if (useOverride) {
+    excludeFromGit(dir, OVERRIDE_FILE);
+    writeFileSync(path, stringifyYaml(doc));
+  } else {
+    writeComposeDoc(dir, doc, `cp-${project.slug}`);
+  }
+  try {
+    const { stdout } = await execDocker(["compose", "config", "--format", "json"], { cwd: dir });
+    if (!(JSON.parse(stdout) as ComposeConfigJson).services[name]) throw new Error(`${file} n'est pas pris en compte (variable COMPOSE_FILE dans le .env ?).`);
+  } catch (err) {
+    if (previous === null) rmSync(path, { force: true });
+    else writeFileSync(path, previous);
+    throw err;
+  }
+  return file;
+}
+
+// Retire la définition d'un service, dans le fichier où elle se trouve.
+export function removeServiceDefinition(project: { slug: string }, dir: string, name: string): void {
+  const override = readOverrideDoc(dir);
+  if (override?.services?.[name]) {
+    delete override.services[name];
+    // Ses volumes restent déclarés : les données sont gardées, et supprimées avec le projet.
+    if (Object.keys(override.services).length === 0 && !override.volumes) rmSync(join(dir, OVERRIDE_FILE));
+    else writeFileSync(join(dir, OVERRIDE_FILE), stringifyYaml(override));
+  }
+  const doc = readComposeDoc(dir);
+  if (!doc.services?.[name]) return;
+  delete doc.services[name];
+  writeComposeDoc(dir, doc, `cp-${project.slug}`);
 }
 
 export function writeComposeDoc(projectDir: string, doc: ComposeDoc, projectName?: string): void {
