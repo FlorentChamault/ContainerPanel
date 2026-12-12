@@ -53,3 +53,29 @@ export const serviceMetrics = sqliteTable("service_metrics", {
   netRxBps: real("net_rx_bps").notNull().default(0),
   netTxBps: real("net_tx_bps").notNull().default(0),
 });
+
+// Historique des sauvegardes et restaurations. Les sauvegardes elles-mêmes sont
+// dans les dépôts restic ; on ne garde ici que ce que restic ne sait pas dire
+// (échecs, restaurations, durée). Référence par slug : c'est aussi lui qui
+// étiquette les snapshots, et il survit à la suppression du projet.
+export const backupRuns = sqliteTable("backup_runs", {
+  id: text("id").primaryKey(),
+  kind: text("kind", { enum: ["backup", "restore"] }).notNull(),
+  trigger: text("trigger", { enum: ["schedule", "manual", "pre-restore"] }).notNull(),
+  projectSlug: text("project_slug"),
+  projectName: text("project_name").notNull(),
+  status: text("status", { enum: ["running", "success", "warning", "failed"] }).notNull(),
+  startedAt: integer("started_at", { mode: "timestamp" }).notNull(),
+  finishedAt: integer("finished_at", { mode: "timestamp" }),
+  bytesTotal: integer("bytes_total"),
+  bytesAdded: integer("bytes_added"),
+  message: text("message"),
+});
+
+// Réglages par projet ; pas de ligne = valeurs par défaut (sauvegardé, aucun
+// volume exclu), pour qu'un nouveau projet soit protégé sans rien faire.
+export const projectBackupSettings = sqliteTable("project_backup_settings", {
+  projectId: text("project_id").primaryKey(),
+  enabled: integer("enabled", { mode: "boolean" }).notNull(),
+  excludedVolumes: text("excluded_volumes", { mode: "json" }).$type<string[]>().notNull(),
+});

@@ -4,10 +4,11 @@ import { desc } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { requireAuth } from "../auth/guard.js";
+import { isBackupBusy } from "../backups/jobs.js";
 import { db } from "../db/client.js";
 import { events } from "../db/schema.js";
 import { readCaddyfile, writeCaddyfile } from "./caddyfile.js";
-import { CaddyRestartError, restartCaddy } from "./caddyRestart.js";
+import { CaddyRestartError, caddyRestartStatus, requestCaddyRestart } from "./caddyRestart.js";
 import { getContainersSummary } from "./containers.js";
 import { getSystemHealth } from "./health.js";
 import { listAllImages, pruneDanglingImages, removeImage } from "./images.js";
@@ -16,7 +17,15 @@ import { UpdateRequestError, checkForUpdates, getUpdateInfo, requestUpdate } fro
 
 // Liste blanche stricte des services système redémarrables depuis le panel,
 // chacun via son propre déclencheur systemd (voir caddyRestart.ts).
-const RESTARTABLE_SERVICES = { caddy: restartCaddy } as const;
+const RESTARTABLE_SERVICES = {
+  caddy: { request: requestCaddyRestart, status: caddyRestartStatus },
+} as const;
+
+function restartableService(name: string) {
+  return Object.hasOwn(RESTARTABLE_SERVICES, name)
+    ? RESTARTABLE_SERVICES[name as keyof typeof RESTARTABLE_SERVICES]
+    : null;
+}
 
 const caddyfileSchema = z.object({ content: z.string().min(1) });
 
@@ -52,16 +61,26 @@ export async function systemRoutes(app: FastifyInstance) {
     return db.select().from(events).orderBy(desc(events.createdAt)).limit(200).all();
   });
 
+  // Répond avant le redémarrage (voir caddyRestart.ts) ; le résultat se lit
+  // ensuite avec le GET ci-dessous.
   app.post("/api/system/services/:name/restart", async (request, reply) => {
     const { name } = request.params as { name: string };
-    if (!Object.hasOwn(RESTARTABLE_SERVICES, name)) return reply.code(404).send({ error: `Service inconnu : "${name}".` });
+    const service = restartableService(name);
+    if (!service) return reply.code(404).send({ error: `Service inconnu : "${name}".` });
     try {
-      await RESTARTABLE_SERVICES[name as keyof typeof RESTARTABLE_SERVICES]();
+      await service.request(app.log);
     } catch (err) {
       if (err instanceof CaddyRestartError) return reply.code(503).send({ error: err.message });
       throw err;
     }
-    return { restarted: name };
+    return reply.code(202).send(service.status());
+  });
+
+  app.get("/api/system/services/:name/restart", async (request, reply) => {
+    const { name } = request.params as { name: string };
+    const service = restartableService(name);
+    if (!service) return reply.code(404).send({ error: `Service inconnu : "${name}".` });
+    return service.status();
   });
 
   app.get("/api/system/images", async () => {
@@ -109,6 +128,10 @@ export async function systemRoutes(app: FastifyInstance) {
   });
 
   app.post("/api/system/update", async (request, reply) => {
+    // La mise à jour redémarre le panel : elle couperait l'opération en plein milieu.
+    if (isBackupBusy()) {
+      return reply.code(409).send({ error: "Une sauvegarde ou une restauration est en cours : attendez qu'elle se termine." });
+    }
     try {
       await requestUpdate();
     } catch (err) {

@@ -3,6 +3,8 @@ import session from "@fastify/session";
 import Fastify from "fastify";
 import { z } from "zod";
 import { authRoutes } from "./auth/routes.js";
+import { startBackupScheduler } from "./backups/jobs.js";
+import { backupRoutes } from "./backups/routes.js";
 import { config } from "./config.js";
 import { migrate } from "./db/migrate.js";
 import { startMetricsCollector } from "./metrics/collector.js";
@@ -31,6 +33,7 @@ await migrateServiceRoutesToProjectCaddy(app.log);
 await syncCaddyImports().catch((err) => app.log.warn(err, "synchronisation des imports Caddy des projets échouée"));
 startMetricsCollector(app.log);
 startUpdateChecker(app.log);
+await startBackupScheduler(app.log);
 
 await app.register(cookie);
 await app.register(session, {
@@ -49,6 +52,7 @@ await app.register(authRoutes);
 await app.register(projectRoutes);
 await app.register(systemRoutes);
 await app.register(metricsRoutes);
+await app.register(backupRoutes);
 
 app.listen({ port: config.apiPort, host: config.apiHost }).catch((err) => {
   app.log.error(err);

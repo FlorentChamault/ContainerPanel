@@ -1,9 +1,30 @@
 import { useState } from "react";
 import { RotateCw } from "lucide-react";
+import type { ServiceRestartStatus } from "@containerpanel/shared";
 import { Button, PageHeader, Panel } from "../../components/ui";
 import { api, ApiError } from "../../lib/api";
 
 const SERVICES = [{ name: "caddy", label: "Caddy", description: "Reverse proxy — routage des domaines vers vos projets." }];
+
+const POLL_MS = 1000;
+// Au-delà du délai de l'API (30 s), avec de la marge pour le retour de Caddy.
+const POLL_TIMEOUT_MS = 45_000;
+
+// Le panel passe par Caddy : pendant son redémarrage, les requêtes échouent
+// (connexion refusée ou erreur 5xx). C'est attendu, on réessaie.
+async function waitForRestart(name: string): Promise<ServiceRestartStatus> {
+  const deadline = Date.now() + POLL_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, POLL_MS));
+    try {
+      const status = await api.get<ServiceRestartStatus>(`/api/system/services/${name}/restart`);
+      if (status.state !== "running") return status;
+    } catch (err) {
+      if (err instanceof ApiError && err.status < 500) throw err;
+    }
+  }
+  return { state: "failed", message: `Le panel ne répond pas après ${POLL_TIMEOUT_MS / 1000} s : vérifiez « systemctl status ${name} » sur le serveur.` };
+}
 
 export default function AdminServices() {
   const [pending, setPending] = useState<string | null>(null);
@@ -14,7 +35,12 @@ export default function AdminServices() {
     setResult(null);
     try {
       await api.post(`/api/system/services/${name}/restart`);
-      setResult({ name, ok: true, message: "Redémarré avec succès." });
+      const status = await waitForRestart(name);
+      setResult(
+        status.state === "success"
+          ? { name, ok: true, message: "Redémarré avec succès." }
+          : { name, ok: false, message: status.message ?? "Échec du redémarrage." },
+      );
     } catch (err) {
       setResult({ name, ok: false, message: err instanceof ApiError ? err.message : "Échec du redémarrage." });
     } finally {

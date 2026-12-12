@@ -16,6 +16,7 @@ Panel web auto-hébergé pour gérer ses projets Docker personnels (PHP, Node.js
   - Tableau de bord système (CPU, mémoire, disque, réseau), historique sur 1, 6 ou 24 h, et trafic réseau par projet.
   - Alertes par e-mail en cas de dépassement de seuil ou de service arrêté, et journal d'events.
 - **Recherche rapide** avec ⌘K / Ctrl+K.
+- **Sauvegardes chiffrées et restauration.** Bases (PostgreSQL, MySQL, MariaDB), volumes et fichiers, planifiés vers un stockage S3 ou un dossier du serveur (voir [`docs/backups.md`](docs/backups.md)).
 - **Mises à jour en un clic.** Elles installent la dernière version publiée. La base est sauvegardée avant, et la version précédente est remise en place automatiquement si la nouvelle ne démarre pas (voir [`docs/updates.md`](docs/updates.md)).
 
 ## Architecture

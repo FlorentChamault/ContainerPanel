@@ -8,7 +8,7 @@ import { z } from "zod";
 import { createProjectSchema, createServiceSchema, updateProjectSchema, wordpressWizardSchema } from "@containerpanel/shared";
 import { requireAuth } from "../auth/guard.js";
 import { db } from "../db/client.js";
-import { projects } from "../db/schema.js";
+import { projectBackupSettings, projects } from "../db/schema.js";
 import { readProjectCaddyfile, writeProjectCaddyfile } from "../proxy/projectCaddyfile.js";
 import { saveProjectCaddyfile, syncCaddyImports } from "../proxy/sync.js";
 import {
@@ -224,6 +224,7 @@ export async function projectRoutes(app: FastifyInstance) {
     // AVANT de supprimer le dossier : un import vers un fichier absent ferait
     // échouer toute la config au prochain redémarrage de Caddy.
     db.delete(projects).where(eq(projects.id, id)).run();
+    db.delete(projectBackupSettings).where(eq(projectBackupSettings.projectId, id)).run();
     await syncCaddyImports().catch((err) => app.log.warn(err, "retrait de l'import Caddy du projet échoué, on continue le nettoyage"));
     await rm(dir, { recursive: true, force: true });
 

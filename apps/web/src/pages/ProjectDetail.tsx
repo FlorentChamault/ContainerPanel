@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ExternalLink, Hammer, Play, Plus, RefreshCw, RotateCw, ScrollText, Square, Trash2 } from "lucide-react";
 import type { Project, ProjectImageSummary, ProjectServicesMetrics, Service, VolumeSummary } from "@containerpanel/shared";
+import ProjectBackups from "../components/backups/ProjectBackups";
 import ComposeFileEditor from "../components/ComposeFileEditor";
 import EnvFileEditor from "../components/EnvFileEditor";
 import LineChart from "../components/LineChart";
@@ -48,11 +49,12 @@ interface ServiceMetricSample {
   netTxBps: number;
 }
 
-type MainTab = "containers" | "settings" | "monitoring" | "logs";
+type MainTab = "containers" | "settings" | "backups" | "monitoring" | "logs";
 
 const TABS: { id: MainTab; label: string }[] = [
   { id: "containers", label: "Containers" },
   { id: "settings", label: "Settings" },
+  { id: "backups", label: "Sauvegardes" },
   { id: "monitoring", label: "Monitoring" },
   { id: "logs", label: "Logs" },
 ];
@@ -637,6 +639,9 @@ export default function ProjectDetail() {
           </Panel>
         </div>
       )}
+
+      {/* ---------- Sauvegardes ---------- */}
+      {mainTab === "backups" && id && <ProjectBackups projectId={id} projectName={project.name} />}
 
       {/* ---------- Monitoring & Logs ---------- */}
       {(mainTab === "monitoring" || mainTab === "logs") &&

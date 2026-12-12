@@ -89,3 +89,13 @@ export function clearServiceDownAlert(projectName: string, serviceName: string):
   activeAlerts.delete(key);
   logEvent("info", `Service revenu : ${projectName}/${serviceName}`, `Le service "${serviceName}" est de nouveau actif.`);
 }
+
+export async function notifyBackupProblem(
+  level: "warning" | "critical",
+  title: string,
+  message: string,
+  log: { warn: (obj: unknown, msg: string) => void },
+): Promise<void> {
+  logEvent(level, title, message);
+  await sendAlertEmail(title, message, log);
+}

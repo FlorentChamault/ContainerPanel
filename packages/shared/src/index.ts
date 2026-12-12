@@ -218,6 +218,15 @@ export const projectServicesMetricsSchema = z.object({
 });
 export type ProjectServicesMetrics = z.infer<typeof projectServicesMetricsSchema>;
 
+// --- Redémarrage d'un service système (Admin Area > Services) ---
+
+export const serviceRestartStatusSchema = z.object({
+  state: z.enum(["idle", "running", "success", "failed"]),
+  // Renseigné quand state = "failed".
+  message: z.string().nullable(),
+});
+export type ServiceRestartStatus = z.infer<typeof serviceRestartStatusSchema>;
+
 // --- Mises à jour du panel (Admin Area > Mises à jour) ---
 
 export const updateRunStateSchema = z.enum(["running", "success", "up_to_date", "failed", "rolled_back", "rollback_failed"]);
@@ -251,3 +260,190 @@ export const updateInfoSchema = z.object({
   logTail: z.string(),
 });
 export type UpdateInfo = z.infer<typeof updateInfoSchema>;
+
+// --- Sauvegardes (Admin Area > Backups, onglet Sauvegardes d'un projet) ---
+
+export const backupFrequencySchema = z.enum(["every6h", "every12h", "daily", "weekly"]);
+export type BackupFrequency = z.infer<typeof backupFrequencySchema>;
+
+const keepSchema = z.number().int().min(0).max(1000);
+
+export const backupSettingsSchema = z
+  .object({
+    enabled: z.boolean(),
+    frequency: backupFrequencySchema,
+    // Heure locale du serveur. Pour every6h/every12h : heure de la première exécution du jour.
+    hour: z.number().int().min(0).max(23),
+    minute: z.number().int().min(0).max(59),
+    // 0 = dimanche ; utilisé seulement si frequency = "weekly".
+    weekday: z.number().int().min(0).max(6),
+    // Sauvegarde aussi le panel lui-même (base, .env, Caddyfile, clé SSH).
+    includePanel: z.boolean(),
+    keepLast: keepSchema,
+    keepDaily: keepSchema,
+    keepWeekly: keepSchema,
+    keepMonthly: keepSchema,
+  })
+  .refine((s) => s.keepLast + s.keepDaily + s.keepWeekly + s.keepMonthly > 0, {
+    message: "La politique de rétention doit conserver au moins une sauvegarde.",
+  });
+export type BackupSettings = z.infer<typeof backupSettingsSchema>;
+
+const destinationNameSchema = z.string().trim().min(1).max(64);
+// Reprise d'un dépôt restic existant (nouveau serveur) ; généré si absent.
+const repositoryPasswordSchema = z.string().min(1).max(512).optional();
+
+export const createBackupDestinationSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("local"),
+    name: destinationNameSchema,
+    // Absent = dossier par défaut du panel (data/restic/repo).
+    path: z
+      .string()
+      .regex(/^\/[^,\n]+$/, "Le chemin doit être absolu et ne pas contenir de virgule.")
+      .optional(),
+    password: repositoryPasswordSchema,
+  }),
+  z.object({
+    type: z.literal("s3"),
+    name: destinationNameSchema,
+    endpoint: z.string().regex(/^https?:\/\/[^\s/]+$/, "Endpoint invalide : attendu https://hôte, sans chemin."),
+    region: z.string().max(64).optional(),
+    bucket: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{1,62}$/, "Nom de bucket invalide."),
+    prefix: z
+      .string()
+      .regex(/^[A-Za-z0-9._/-]*$/, "Préfixe invalide (lettres, chiffres, . _ - /).")
+      .optional(),
+    accessKeyId: z.string().min(1).max(256),
+    secretAccessKey: z.string().min(1).max(512),
+    password: repositoryPasswordSchema,
+  }),
+]);
+export type CreateBackupDestinationInput = z.infer<typeof createBackupDestinationSchema>;
+
+// Vue publique d'une destination : jamais les secrets.
+export const backupDestinationSchema = z.object({
+  id: z.string(),
+  type: z.enum(["local", "s3"]),
+  name: z.string(),
+  enabled: z.boolean(),
+  location: z.string(),
+  // Dépôt local sur le même disque que les données : ne protège pas d'une panne disque.
+  sameDisk: z.boolean(),
+});
+export type BackupDestination = z.infer<typeof backupDestinationSchema>;
+
+export const backupRunSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["backup", "restore"]),
+  trigger: z.enum(["schedule", "manual", "pre-restore"]),
+  // null = le panel lui-même.
+  projectSlug: z.string().nullable(),
+  projectName: z.string(),
+  status: z.enum(["running", "success", "warning", "failed"]),
+  startedAt: z.string(),
+  finishedAt: z.string().nullable(),
+  // Taille des données lues / réellement ajoutées au dépôt (après déduplication).
+  bytesTotal: z.number().nullable(),
+  bytesAdded: z.number().nullable(),
+  message: z.string().nullable(),
+});
+export type BackupRun = z.infer<typeof backupRunSchema>;
+
+export const backupJobSchema = z.object({
+  kind: z.enum(["backup", "restore"]),
+  projectSlug: z.string().nullable(),
+  step: z.string(),
+  startedAt: z.string(),
+});
+export type BackupJob = z.infer<typeof backupJobSchema>;
+
+export const backupOverviewSchema = z.object({
+  settings: backupSettingsSchema,
+  destinations: z.array(backupDestinationSchema),
+  nextRunAt: z.string().nullable(),
+  currentJob: backupJobSchema.nullable(),
+  runs: z.array(backupRunSchema),
+});
+export type BackupOverview = z.infer<typeof backupOverviewSchema>;
+
+export const databaseEngineSchema = z.enum(["postgres", "mysql"]);
+export type DatabaseEngine = z.infer<typeof databaseEngineSchema>;
+
+export const projectBackupSettingsSchema = z.object({
+  enabled: z.boolean(),
+  // Clés des volumes (docker-compose.yml) à ne pas sauvegarder.
+  excludedVolumes: z.array(z.string().min(1)).max(100),
+});
+export type ProjectBackupSettings = z.infer<typeof projectBackupSettingsSchema>;
+
+export const projectBackupInfoSchema = z.object({
+  settings: projectBackupSettingsSchema,
+  databases: z.array(
+    z.object({
+      service: z.string(),
+      engine: databaseEngineSchema,
+      running: z.boolean(),
+    }),
+  ),
+  volumes: z.array(
+    z.object({
+      key: z.string(),
+      name: z.string(),
+      exists: z.boolean(),
+      // Service de base de données dont c'est le dossier de données : remplacé
+      // par un dump quand la base tourne.
+      database: z.string().nullable(),
+    }),
+  ),
+  // Montages que la sauvegarde ne couvre pas (volumes anonymes, dossiers hors du projet).
+  uncovered: z.array(z.object({ service: z.string(), source: z.string(), target: z.string() })),
+  runs: z.array(backupRunSchema),
+});
+export type ProjectBackupInfo = z.infer<typeof projectBackupInfoSchema>;
+
+export const backupSnapshotSchema = z.object({
+  id: z.string(),
+  destinationId: z.string(),
+  destinationName: z.string(),
+  time: z.string(),
+  trigger: z.string().nullable(),
+  sizeBytes: z.number().nullable(),
+});
+export type BackupSnapshot = z.infer<typeof backupSnapshotSchema>;
+
+export const projectSnapshotsSchema = z.object({
+  snapshots: z.array(backupSnapshotSchema),
+  // Destinations injoignables : les autres sont quand même listées.
+  errors: z.array(z.object({ destinationName: z.string(), error: z.string() })),
+});
+export type ProjectSnapshots = z.infer<typeof projectSnapshotsSchema>;
+
+export const snapshotContentSchema = z.object({
+  databases: z.array(
+    z.object({
+      service: z.string(),
+      engine: databaseEngineSchema,
+      names: z.array(z.string()),
+      bytes: z.number(),
+    }),
+  ),
+  volumes: z.array(z.string()),
+});
+export type SnapshotContent = z.infer<typeof snapshotContentSchema>;
+
+export const restoreRequestSchema = z
+  .object({
+    destinationId: z.string().min(1),
+    snapshotId: z.string().regex(/^[0-9a-f]{8,64}$/, "Identifiant de sauvegarde invalide."),
+    files: z.boolean(),
+    // Services dont les bases sont à restaurer / clés de volumes.
+    databases: z.array(z.string()),
+    volumes: z.array(z.string()),
+    // Sauvegarde l'état actuel avant d'écraser quoi que ce soit.
+    safetyBackup: z.boolean(),
+  })
+  .refine((r) => r.files || r.databases.length > 0 || r.volumes.length > 0, {
+    message: "Sélectionnez au moins un élément à restaurer.",
+  });
+export type RestoreRequest = z.infer<typeof restoreRequestSchema>;

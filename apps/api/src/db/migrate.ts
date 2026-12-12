@@ -116,6 +116,35 @@ const MIGRATIONS: Migration[] = [
       // fichiers Caddy puis les suppriment.
     },
   },
+  {
+    version: 2,
+    name: "sauvegardes",
+    up(db) {
+      db.exec(`
+        CREATE TABLE backup_runs (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL,
+          trigger TEXT NOT NULL,
+          project_slug TEXT,
+          project_name TEXT NOT NULL,
+          status TEXT NOT NULL,
+          started_at INTEGER NOT NULL,
+          finished_at INTEGER,
+          bytes_total INTEGER,
+          bytes_added INTEGER,
+          message TEXT
+        )
+      `);
+      db.exec("CREATE INDEX backup_runs_lookup ON backup_runs(project_slug, started_at)");
+      db.exec(`
+        CREATE TABLE project_backup_settings (
+          project_id TEXT PRIMARY KEY,
+          enabled INTEGER NOT NULL,
+          excluded_volumes TEXT NOT NULL
+        )
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

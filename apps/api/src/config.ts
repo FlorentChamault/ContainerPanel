@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const projectsRoot = process.env.PROJECTS_ROOT ?? "./data/projects";
 
@@ -22,6 +22,10 @@ export const config = {
   // ReadWritePaths, donc pas de remapping), client et démon voient le même
   // fichier.
   dockerTmpDir: process.env.DOCKER_TMP_DIR ?? join(dirname(projectsRoot), "tmp"),
+  // Sauvegardes : réglages et secrets des destinations, dépôt local par défaut,
+  // dumps temporaires. Chemin absolu : il est monté dans les conteneurs restic.
+  backupDir: resolve(process.env.BACKUP_DIR ?? join(dirname(projectsRoot), "restic")),
+  resticImage: process.env.RESTIC_IMAGE ?? "restic/restic:0.19.1",
   caddyAdminUrl: process.env.CADDY_ADMIN_URL ?? "http://127.0.0.1:2019",
   caddyfilePath: process.env.CADDYFILE_PATH ?? "/etc/caddy/Caddyfile",
   projectPortRangeStart: Number(process.env.PROJECT_PORT_RANGE_START ?? 8100),
