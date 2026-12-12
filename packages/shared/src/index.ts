@@ -839,6 +839,25 @@ export interface CleanupRun {
   errors: string[];
 }
 
+export interface CleanupProgress {
+  trigger: CleanupRun["trigger"];
+  startedAt: string;
+  // Opération en cours, en clair.
+  step: string;
+  // Opérations finies / prévues ; total 0 tant que la vérification n'est pas finie.
+  done: number;
+  total: number;
+  freedBytes: number;
+}
+
+export interface CleanupState {
+  // null : aucun nettoyage en cours.
+  current: CleanupProgress | null;
+  last: CleanupRun | null;
+  // Pourquoi le dernier nettoyage demandé n'a pas pu se faire ; rien n'a été supprimé.
+  error: string | null;
+}
+
 export interface StorageReport {
   disks: StorageDisk[];
   usage: { images: number; containers: number; volumes: number; buildCache: number };

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Brush, RefreshCw } from "lucide-react";
-import type { CleanupRun, CleanStorageInput, StorageReport } from "@containerpanel/shared";
+import type { CleanStorageInput, CleanupProgress, CleanupRun, CleanupState, StorageReport } from "@containerpanel/shared";
 import { formatDate } from "../../components/backups/shared";
 import CleanupPicker from "../../components/storage/CleanupPicker";
 import StorageSettingsForm from "../../components/storage/StorageSettingsForm";
-import { Button, CodeBlock, ErrorText, IconButton, Loading, PageHeader, Panel, PanelHeader } from "../../components/ui";
+import { Button, CodeBlock, ErrorText, IconButton, Loading, PageHeader, Panel, PanelHeader, StatusDot } from "../../components/ui";
 import { api, ApiError } from "../../lib/api";
 import { formatBytes } from "../../lib/format";
 
@@ -21,8 +21,11 @@ export default function AdminStorage() {
   const [report, setReport] = useState<StorageReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [cleaning, setCleaning] = useState(false);
-  const [result, setResult] = useState<CleanupRun | null>(null);
+  const [progress, setProgress] = useState<CleanupProgress | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [last, setLast] = useState<CleanupRun | null>(null);
+  // Nettoyage suivi par cette page : lancé ici, dans un autre onglet, ou tout seul.
+  const followed = useRef(false);
 
   const attempt = useCallback(async (action: () => Promise<void>) => {
     setError(null);
@@ -43,25 +46,39 @@ export default function AdminStorage() {
     void load();
   }, [load]);
 
+  const show = useCallback((state: CleanupState) => {
+    setProgress(state.current);
+    setLast(state.last);
+    if (state.current) {
+      followed.current = true;
+    } else if (followed.current) {
+      followed.current = false;
+      if (state.error) setError(state.error);
+      void api.get<StorageReport>("/api/system/storage").then(setReport, () => {});
+    }
+  }, []);
+
+  const cleaning = progress !== null;
+  useEffect(() => {
+    const refresh = () => api.get<CleanupState>("/api/system/storage/clean").then(show, () => {});
+    void refresh();
+    const timer = setInterval(refresh, cleaning ? 1000 : 10_000);
+    return () => clearInterval(timer);
+  }, [cleaning, show]);
+
   async function clean(selection: CleanStorageInput) {
-    setCleaning(true);
-    setResult(null);
+    setStarting(true);
     await attempt(async () => {
-      const done = await api.post<{ run: CleanupRun; report: StorageReport }>("/api/system/storage/clean", selection);
-      setResult(done.run);
-      setReport(done.report);
+      followed.current = true;
+      show(await api.post<CleanupState>("/api/system/storage/clean", selection));
     });
-    setCleaning(false);
+    setStarting(false);
   }
 
   return (
     <div className="space-y-5">
       <PageHeader
         title="Stockage"
-        meta={
-          report?.lastCleanup &&
-          `dernier nettoyage : ${formatDate(report.lastCleanup.at)} (${TRIGGERS[report.lastCleanup.trigger]}), ${formatBytes(report.lastCleanup.freedBytes)} libérés`
-        }
         actions={
           <IconButton label="Actualiser" onClick={load} disabled={loading || cleaning}>
             <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
@@ -69,15 +86,7 @@ export default function AdminStorage() {
         }
       />
       {error && <ErrorText>{error}</ErrorText>}
-      {result && (
-        <div className="space-y-2">
-          <p className="text-[13px] text-ok">
-            Nettoyage terminé : {result.removed} élément{result.removed > 1 ? "s" : ""} supprimé{result.removed > 1 ? "s" : ""},{" "}
-            {formatBytes(result.freedBytes)} libérés.
-          </p>
-          {result.errors.length > 0 && <CodeBlock className="text-warn">{result.errors.join("\n")}</CodeBlock>}
-        </div>
-      )}
+      {progress ? <Progress progress={progress} /> : last && <LastCleanup run={last} />}
 
       {!report ? (
         !error && <Loading label="Analyse du disque… (quelques secondes)" />
@@ -93,7 +102,13 @@ export default function AdminStorage() {
               title="Nettoyer"
               description="N'apparaît ici que ce dont aucun conteneur, aucun projet du panel ni aucune sauvegarde ne se sert."
             />
-            <CleanupPicker key={report.lastCleanup?.at} report={report} cleaning={cleaning} onClean={clean} icon={<Brush size={13} />} />
+            {progress ? (
+              <p className="px-3.5 py-6 text-center text-[13px] text-slate-400">
+                Disponible à la fin du nettoyage en cours.
+              </p>
+            ) : (
+              <CleanupPicker key={report.lastCleanup?.at} report={report} cleaning={starting} onClean={clean} icon={<Brush size={13} />} />
+            )}
           </Panel>
 
           <Panel>
@@ -108,6 +123,55 @@ export default function AdminStorage() {
         </Button>
       )}
     </div>
+  );
+}
+
+function Progress({ progress: { trigger, startedAt, step, done, total, freedBytes } }: { progress: CleanupProgress }) {
+  const seconds = Math.max(0, Math.round((Date.now() - Date.parse(startedAt)) / 1000));
+  return (
+    <Panel className="space-y-2.5 p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <StatusDot tone="warn" pulse>
+          Nettoyage {TRIGGERS[trigger]} en cours
+        </StatusDot>
+        <span className="font-mono text-[11.5px] text-slate-400">
+          {total > 0 && `${done} / ${total} · ${formatBytes(freedBytes)} libérés · `}
+          {seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`}
+        </span>
+      </div>
+      <div
+        role="progressbar"
+        aria-label="Avancement du nettoyage"
+        aria-valuemin={0}
+        aria-valuemax={total || 1}
+        aria-valuenow={done}
+        className="h-2 overflow-hidden rounded-sm bg-slate-800"
+      >
+        <div className="h-full bg-accent transition-[width] duration-500" style={{ width: total > 0 ? `${(done / total) * 100}%` : 0 }} />
+      </div>
+      <p className="truncate text-xs text-slate-400" title={step}>
+        {step}…{step.startsWith("Cache de build") && " C'est l'étape la plus longue, parfois plusieurs minutes."}
+      </p>
+      <p className="text-[11.5px] text-slate-500">Vous pouvez quitter cette page : le nettoyage continue sur le serveur.</p>
+    </Panel>
+  );
+}
+
+function LastCleanup({ run }: { run: CleanupRun }) {
+  const failed = run.errors.length;
+  return (
+    <Panel className="space-y-2 p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <StatusDot tone={failed > 0 ? "warn" : "ok"}>
+          Dernier nettoyage ({TRIGGERS[run.trigger]}) {failed > 0 ? `terminé avec ${failed} erreur${failed > 1 ? "s" : ""}` : "réussi"}
+        </StatusDot>
+        <span className="font-mono text-[11.5px] text-slate-400">{formatDate(run.at)}</span>
+      </div>
+      <p className="text-xs text-slate-400">
+        {run.removed} élément{run.removed > 1 ? "s" : ""} supprimé{run.removed > 1 ? "s" : ""}, {formatBytes(run.freedBytes)} libérés.
+      </p>
+      {failed > 0 && <CodeBlock className="max-h-48 overflow-auto text-warn">{run.errors.join("\n")}</CodeBlock>}
+    </Panel>
   );
 }
 

@@ -1,20 +1,33 @@
-import type { CleanStorageInput, CleanupRun, StorageReport } from "@containerpanel/shared";
+import type { CleanStorageInput, CleanupProgress, CleanupRun, CleanupState, StorageReport } from "@containerpanel/shared";
 import { isBackupBusy } from "../backups/jobs.js";
 import { logEvent } from "../metrics/alerts.js";
 import { dockerError, execDocker } from "../projects/compose.js";
 import { hasManualOperation, isDeploying } from "../projects/deploymentState.js";
 import { listDisks } from "./disks.js";
 import { storageReport } from "./report.js";
-import { saveLastCleanup, storageSettings } from "./settings.js";
+import { lastCleanup, saveLastCleanup, storageSettings } from "./settings.js";
 
 // Demande refusée telle quelle ; le message explique pourquoi.
 export class CleanupError extends Error {}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-let cleaning = false;
+
+// Un seul nettoyage à la fois, lancé à la main ou non. En mémoire : il ne survit pas
+// à un redémarrage du panel.
+let current: (Omit<CleanupProgress, "freedBytes"> & { freeBefore: number | null }) | null = null;
+let error: string | null = null;
+
+export const isCleaning = () => current !== null;
+
+export async function cleanupState(): Promise<CleanupState> {
+  if (!current) return { current: null, last: lastCleanup(), error };
+  const { freeBefore, ...progress } = current;
+  const freedBytes = freeBefore === null ? 0 : Math.max(0, (await freeBytes()) - freeBefore);
+  return { current: { ...progress, freedBytes }, last: lastCleanup(), error };
+}
 
 export function cleanupBlocker(): string | null {
-  if (cleaning) return "Un nettoyage est déjà en cours.";
+  if (current) return "Un nettoyage est déjà en cours.";
   if (isDeploying() || hasManualOperation()) return "Un déploiement ou un rebuild est en cours : attendez la fin.";
   if (isBackupBusy()) return "Une sauvegarde ou une restauration est en cours : attendez la fin.";
   return null;
@@ -39,56 +52,75 @@ function assertRemovable(input: CleanStorageInput, report: StorageReport): void 
   }
 }
 
-async function perform(input: CleanStorageInput, report: StorageReport, trigger: CleanupRun["trigger"]): Promise<CleanupRun> {
-  assertRemovable(input, report);
-  const errors: string[] = [];
-  let removed = 0;
-  const before = await freeBytes();
-  const attempt = async (label: string, args: string[]) => {
-    try {
-      await execDocker(args, { maxBuffer: 64 * 1024 * 1024 });
-      // Le cache n'a pas d'éléments à compter, seulement une taille.
-      if (args[0] !== "builder") removed++;
-    } catch (err) {
-      errors.push(`${label} : ${dockerError(err)}`);
-    }
-  };
+interface Operation {
+  step: string;
+  label: string;
+  args: string[];
+}
 
-  // Les conteneurs d'abord : ils retiennent leur image. Sans -v : leurs volumes
-  // anonymes restent, et apparaîtront dans la liste des volumes.
-  for (const id of input.containers) await attempt(report.containers.find((c) => c.id === id)!.name, ["rm", id]);
-  for (const id of input.images) {
-    const { names } = report.images.find((i) => i.id === id)!;
-    // Par tous ses noms : un identifiant qui en a plusieurs serait refusé sans --force.
-    await attempt(names[0] ?? id.slice(7, 19), ["image", "rm", ...(names.length > 0 ? names : [id])]);
-  }
-  if (input.danglingImages) {
-    // Une par une plutôt que `docker image prune`, qui emporterait aussi l'image
-    // désignée par empreinte (postgres@sha256:…) d'un projet arrêté.
-    for (const image of report.images) {
-      if (image.names.length === 0 && image.usedBy === null && !input.images.includes(image.id)) await attempt(image.id.slice(7, 19), ["image", "rm", image.id]);
-    }
-  }
-  for (const name of input.volumes) await attempt(name, ["volume", "rm", name]);
-  if (input.buildCacheDays !== null) {
-    const filter = input.buildCacheDays > 0 ? ["--filter", `until=${input.buildCacheDays * 24}h`] : [];
-    await attempt("Cache de build", ["builder", "prune", "-a", "-f", ...filter]);
-  }
+function operations(input: CleanStorageInput, report: StorageReport): Operation[] {
+  const short = (id: string) => id.replace("sha256:", "").slice(0, 12);
+  const chosen = new Set(input.images);
+  // Une par une plutôt que `docker image prune`, qui emporterait aussi l'image
+  // désignée par empreinte (postgres@sha256:…) d'un projet arrêté.
+  const dangling = input.danglingImages ? report.images.filter((i) => i.names.length === 0 && i.usedBy === null && !chosen.has(i.id)) : [];
+  const age = input.buildCacheDays ? ["--filter", `until=${input.buildCacheDays * 24}h`] : [];
+  return [
+    // Les conteneurs d'abord : ils retiennent leur image. Sans -v : leurs volumes
+    // anonymes restent, et apparaîtront dans la liste des volumes.
+    ...input.containers.map((id) => ({ step: "Conteneur", label: report.containers.find((c) => c.id === id)!.name, args: ["rm", id] })),
+    ...input.images.map((id) => {
+      const { names } = report.images.find((i) => i.id === id)!;
+      // Par tous ses noms : un identifiant qui en a plusieurs serait refusé sans --force.
+      return { step: "Image", label: names[0] ?? short(id), args: ["image", "rm", ...(names.length > 0 ? names : [id])] };
+    }),
+    ...dangling.map(({ id }) => ({ step: "Ancien build", label: short(id), args: ["image", "rm", id] })),
+    ...input.volumes.map((name) => ({ step: "Volume", label: name, args: ["volume", "rm", name] })),
+    ...(input.buildCacheDays === null ? [] : [{ step: "Cache de build", label: "", args: ["builder", "prune", "-a", "-f", ...age] }]),
+  ];
+}
 
-  return { at: new Date().toISOString(), trigger, freedBytes: Math.max(0, (await freeBytes()) - before), removed, errors };
+async function perform(trigger: CleanupRun["trigger"], select: (report: StorageReport) => CleanStorageInput): Promise<CleanupRun> {
+  const progress = { trigger, startedAt: new Date().toISOString(), step: "Vérification de ce qui est utilisé", done: 0, total: 0, freeBefore: null as number | null };
+  current = progress;
+  error = null;
+  try {
+    const report = await storageReport();
+    const input = select(report);
+    assertRemovable(input, report);
+    const todo = operations(input, report);
+    const before = await freeBytes();
+    Object.assign(progress, { total: todo.length, freeBefore: before });
+
+    const errors: string[] = [];
+    let removed = 0;
+    for (const { step, label, args } of todo) {
+      const name = [step, label].filter(Boolean).join(" ");
+      progress.step = name;
+      try {
+        await execDocker(args, { maxBuffer: 64 * 1024 * 1024 });
+        // Le cache n'a pas d'éléments à compter, seulement une taille.
+        if (args[0] !== "builder") removed++;
+      } catch (err) {
+        errors.push(`${name} : ${dockerError(err)}`);
+      }
+      progress.done++;
+    }
+    const run = { at: new Date().toISOString(), trigger, freedBytes: Math.max(0, (await freeBytes()) - before), removed, errors };
+    saveLastCleanup(run);
+    return run;
+  } catch (err) {
+    error = err instanceof CleanupError ? err.message : `Docker n'a pas pu répondre : ${dockerError(err)}`;
+    throw err;
+  } finally {
+    current = null;
+  }
 }
 
 export async function cleanStorage(input: CleanStorageInput): Promise<CleanupRun> {
   const blocker = cleanupBlocker();
   if (blocker) throw new CleanupError(blocker);
-  cleaning = true;
-  try {
-    const run = await perform(input, await storageReport(), "manual");
-    saveLastCleanup(run);
-    return run;
-  } finally {
-    cleaning = false;
-  }
+  return perform("manual", () => input);
 }
 
 // Ce que le nettoyage automatique a le droit de retirer : uniquement ce qu'un build
@@ -110,14 +142,7 @@ export function automaticSelection(report: StorageReport, settings: StorageRepor
 // null : reporté, une autre opération est en cours.
 export async function cleanAutomatically(trigger: "schedule" | "alert"): Promise<CleanupRun | null> {
   if (cleanupBlocker()) return null;
-  cleaning = true;
-  try {
-    const report = await storageReport();
-    const run = await perform(automaticSelection(report, storageSettings()), report, trigger);
-    saveLastCleanup(run);
-    if (run.errors.length > 0) logEvent("warning", "Nettoyage Docker incomplet", run.errors.join("\n"));
-    return run;
-  } finally {
-    cleaning = false;
-  }
+  const run = await perform(trigger, (report) => automaticSelection(report, storageSettings()));
+  if (run.errors.length > 0) logEvent("warning", "Nettoyage Docker incomplet", run.errors.join("\n"));
+  return run;
 }

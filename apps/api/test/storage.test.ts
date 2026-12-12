@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { migrate } from "../src/db/migrate.js";
 import { dockerError } from "../src/projects/compose.js";
 import { nextLevel } from "../src/storage/alerts.js";
-import { CleanupError, automaticSelection, cleanStorage } from "../src/storage/clean.js";
+import { CleanupError, automaticSelection, cleanAutomatically, cleanStorage, cleanupState } from "../src/storage/clean.js";
 import { parseSize, storageReport } from "../src/storage/report.js";
 import { lastDue } from "../src/storage/schedule.js";
 import { saveStorageSettings, storageSettings } from "../src/storage/settings.js";
@@ -11,6 +11,8 @@ import { saveStorageSettings, storageSettings } from "../src/storage/settings.js
 // Un Docker joué d'avance : aucune suppression réelle possible pendant les tests.
 const id = (c: string) => `sha256:${c.repeat(64)}`;
 const calls: string[][] = [];
+// Pour regarder l'état au milieu d'une commande.
+let during: ((args: string[]) => Promise<void>) | null = null;
 const image = (c: string) => ({ ID: id(c), Size: "1GB", UniqueSize: "100MB" });
 // Étiquettes : Docker n'en donne qu'une par image dans `system df`.
 const TAGS: Record<string, string[]> = { [id("a")]: ["app:v1", "app:latest"], [id("b")]: [], [id("c")]: ["utilisee:1"] };
@@ -60,6 +62,7 @@ vi.mock("../src/projects/compose.js", async (original) => ({
   ...(await original<typeof import("../src/projects/compose.js")>()),
   execDocker: async (args: string[]) => {
     calls.push(args);
+    await during?.(args);
     return { stdout: docker(args), stderr: "" };
   },
 }));
@@ -68,7 +71,10 @@ const removals = () => calls.map((c) => c.join(" ")).filter((c) => /\b(rm|prune)
 const nothing = { danglingImages: false, buildCacheDays: null, images: [], containers: [], volumes: [] };
 
 beforeAll(() => migrate({ info: () => {} }));
-beforeEach(() => void calls.splice(0));
+beforeEach(() => {
+  calls.splice(0);
+  during = null;
+});
 
 it("garde la ligne utile d'un échec de docker", () => {
   const stderr = 'Unable to find image\n4bcb: Pulling fs layer\ndocker: failed to copy: Get "https://cdn.example.com/blob?Signature=abc": timeout\n\nRun \'docker run --help\'';
@@ -112,6 +118,36 @@ describe("nettoyage", () => {
   it("limite le cache à l'âge demandé", async () => {
     await cleanStorage({ ...nothing, danglingImages: true, buildCacheDays: 14 });
     expect(removals()).toEqual([`image rm ${id("b")}`, "builder prune -a -f --filter until=336h"]);
+  });
+});
+
+describe("avancement", () => {
+  it("se suit pas à pas, et interdit un second nettoyage en parallèle", async () => {
+    const steps: unknown[] = [];
+    during = async (args) => {
+      const checking = args.join(" ").startsWith("system df -v");
+      // L'état demande lui-même à Docker où sont ses données.
+      if (!checking && args[1] !== "rm") return;
+      const { current } = await cleanupState();
+      if (checking) return void expect(current).toMatchObject({ step: "Vérification de ce qui est utilisé", total: 0 });
+      steps.push([current?.step, current?.done, current?.total]);
+      await expect(cleanStorage({ ...nothing, danglingImages: true })).rejects.toThrow("Un nettoyage est déjà en cours.");
+      expect(await cleanAutomatically("alert")).toBeNull();
+    };
+    const run = await cleanStorage({ ...nothing, images: [id("a")], volumes: ["orphelin"] });
+    expect(steps).toEqual([
+      ["Image app:v1", 0, 2],
+      ["Volume orphelin", 1, 2],
+    ]);
+    expect(removals()).toHaveLength(2);
+    expect(await cleanupState()).toEqual({ current: null, last: run, error: null });
+  });
+
+  it("explique un refus, puis se débloque", async () => {
+    await expect(cleanStorage({ ...nothing, volumes: ["monte"] })).rejects.toThrow(CleanupError);
+    expect(await cleanupState()).toMatchObject({ current: null, error: expect.stringMatching(/Toujours utilisé/) });
+    await cleanStorage({ ...nothing, danglingImages: true });
+    expect((await cleanupState()).error).toBeNull();
   });
 });
 

@@ -16,6 +16,8 @@ Si le `docker-compose.yml` d'un projet est invalide, le panel ne peut pas savoir
 
 **Un projet géré hors du panel** et arrêté avec `docker compose down` n'a plus de conteneur : ses volumes paraissent orphelins. Son nom est affiché à côté de chaque volume.
 
+Le nettoyage tourne sur le serveur : la page affiche son avancement, et vous pouvez la quitter. Un seul nettoyage est possible à la fois, qu'il soit manuel ou automatique, et aucun ne démarre pendant un déploiement ou une sauvegarde. Le résultat du dernier, erreurs comprises, reste affiché en haut de la page.
+
 ### Nettoyage automatique
 
 Désactivé par défaut. Une fois activé, il passe chaque nuit à 4 h 30, et dès qu'un disque dépasse un seuil. Il retire les images laissées par d'anciens builds, le cache de build non utilisé depuis 14 jours (réglable) et, si vous le demandez, les images inutilisées du même âge. **Jamais un volume ni un conteneur.**

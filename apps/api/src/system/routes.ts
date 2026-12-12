@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import { saveFileSchema } from "@containerpanel/shared";
 import { requireAuth } from "../auth/guard.js";
 import { isBackupBusy } from "../backups/jobs.js";
+import { isCleaning } from "../storage/clean.js";
 import { db } from "../db/client.js";
 import { events } from "../db/schema.js";
 import { readCaddyfile, writeCaddyfile } from "./caddyfile.js";
@@ -127,6 +128,9 @@ export async function systemRoutes(app: FastifyInstance) {
     }
     if (isTaskRunning()) {
       return reply.code(409).send({ error: "Une tâche planifiée est en cours : attendez la fin, ou arrêtez-la dans son projet." });
+    }
+    if (isCleaning()) {
+      return reply.code(409).send({ error: "Un nettoyage de Docker est en cours : attendez la fin." });
     }
     try {
       await requestUpdate();

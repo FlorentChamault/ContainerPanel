@@ -1,13 +1,26 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { cleanStorageSchema, storageSettingsSchema } from "@containerpanel/shared";
+import { type CleanStorageInput, cleanStorageSchema, storageSettingsSchema } from "@containerpanel/shared";
 import { requireAuth } from "../auth/guard.js";
 import { dockerError, execDocker } from "../projects/compose.js";
 import { config } from "../config.js";
-import { CleanupError, cleanStorage } from "./clean.js";
+import { CleanupError, cleanStorage, cleanupBlocker, cleanupState } from "./clean.js";
 import { storageReport } from "./report.js";
 import { markScheduled } from "./schedule.js";
 import { saveStorageSettings, storageSettings } from "./settings.js";
+
+function describe({ danglingImages, buildCacheDays, images, containers, volumes }: CleanStorageInput): string {
+  const count = (n: number, name: string) => (n > 0 ? `${n} ${name}${n > 1 ? "s" : ""}` : null);
+  return [
+    danglingImages && "anciens builds",
+    buildCacheDays !== null && "cache de build",
+    count(images.length, "image"),
+    count(containers.length, "conteneur"),
+    count(volumes.length, "volume"),
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
 
 export async function storageRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
@@ -28,11 +41,19 @@ export async function storageRoutes(app: FastifyInstance) {
     return settings;
   });
 
-  app.post("/api/system/storage/clean", async (request) => {
-    const run = await cleanStorage(cleanStorageSchema.parse(request.body));
-    request.auditTarget = `${run.removed} élément(s)`;
-    return { run, report: await storageReport() };
+  app.post("/api/system/storage/clean", async (request, reply) => {
+    const input = cleanStorageSchema.parse(request.body);
+    request.auditTarget = describe(input);
+    const blocker = cleanupBlocker();
+    if (blocker) throw new CleanupError(blocker);
+    // Peut durer plusieurs minutes : la page suit l'avancement avec le GET.
+    cleanStorage(input).catch((err) => {
+      if (!(err instanceof CleanupError)) app.log.error(err);
+    });
+    return reply.code(202).send(await cleanupState());
   });
+
+  app.get("/api/system/storage/clean", () => cleanupState());
 
   // Pour décider avant de supprimer un volume orphelin : ses fichiers les plus
   // récents, lus dans un conteneur jetable (le panel n'a pas accès aux volumes).
