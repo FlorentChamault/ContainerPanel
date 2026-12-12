@@ -11,7 +11,7 @@ it("reprend une base d'avant le versionnage sans perdre ses projets", () => {
   migrate(log);
   expect(currentSchemaVersion()).toBe(LATEST_SCHEMA_VERSION);
   expect(sqlite.prepare("SELECT slug, is_group, parent_id FROM projects").get()).toEqual({ slug: "ancien", is_group: 0, parent_id: null });
-  expect(tables()).toEqual(expect.arrayContaining(["events", "backup_runs", "service_settings", "audit_log", "git_deployments"]));
+  expect(tables()).toEqual(expect.arrayContaining(["events", "backup_runs", "service_settings", "audit_log", "git_deployments", "settings", "scheduled_tasks", "task_runs"]));
 });
 
 it("ne rejoue rien au démarrage suivant", () => {

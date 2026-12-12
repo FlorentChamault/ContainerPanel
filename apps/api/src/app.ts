@@ -13,8 +13,11 @@ import { config } from "./config.js";
 import { metricsRoutes } from "./metrics/routes.js";
 import { notificationRoutes } from "./notifications/routes.js";
 import { gitRoutes } from "./projects/gitRoutes.js";
+import { logRoutes } from "./projects/logRoutes.js";
 import { projectRoutes } from "./projects/routes.js";
+import { taskRoutes } from "./projects/taskRoutes.js";
 import { webhookRoutes } from "./projects/webhook.js";
+import { storageRoutes } from "./storage/routes.js";
 import { systemRoutes } from "./system/routes.js";
 import { terminalRoutes } from "./terminal/routes.js";
 
@@ -56,7 +59,10 @@ export async function buildApp(options: FastifyServerOptions = {}) {
 
   await app.register(authRoutes);
   await app.register(projectRoutes);
+  await app.register(logRoutes);
+  await app.register(taskRoutes);
   await app.register(systemRoutes);
+  await app.register(storageRoutes);
   await app.register(auditRoutes);
   await app.register(notificationRoutes);
   await app.register(metricsRoutes);

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { BackupDestination, BackupSettings, CreateBackupDestinationInput } from "@containerpanel/shared";
+import { type BackupDestination, type BackupSettings, CLOUD_PROVIDERS, type CloudProvider, type CreateBackupDestinationInput, type StartCloudDestinationInput } from "@containerpanel/shared";
 import { config } from "../config.js";
 import { readSecretFile, writeSecretFile } from "../secretFile.js";
 
@@ -32,7 +32,17 @@ export interface S3Destination extends DestinationBase {
   accessKeyId: string;
   secretAccessKey: string;
 }
-export type Destination = LocalDestination | S3Destination;
+// Google Drive ou Dropbox, par rclone (voir restic.ts). L'accès est limité au
+// dossier de l'application que l'utilisateur a créée chez le fournisseur.
+export interface CloudDestination extends DestinationBase {
+  type: CloudProvider;
+  folder: string;
+  clientId: string;
+  clientSecret: string;
+  refreshToken: string;
+}
+export type Destination = LocalDestination | S3Destination | CloudDestination;
+export const isCloud = (d: Destination): d is CloudDestination => d.type === "drive" || d.type === "dropbox";
 
 interface BackupConfig {
   settings: BackupSettings;
@@ -71,13 +81,20 @@ export function updateBackupConfig(change: (value: BackupConfig) => void): void 
   writeSecretFile(CONFIG_FILE, value);
 }
 
+const newBase = (input: { name: string; password?: string }): DestinationBase => ({
+  id: randomUUID(),
+  name: input.name,
+  enabled: true,
+  password: input.password ?? randomBytes(32).toString("base64url"),
+});
+
+export function newCloudDestination(input: StartCloudDestinationInput, refreshToken: string): CloudDestination {
+  const { provider, folder, clientId, clientSecret } = input;
+  return { ...newBase(input), type: provider, folder, clientId, clientSecret, refreshToken };
+}
+
 export function newDestination(input: CreateBackupDestinationInput): Destination {
-  const base = {
-    id: randomUUID(),
-    name: input.name,
-    enabled: true,
-    password: input.password ?? randomBytes(32).toString("base64url"),
-  };
+  const base = newBase(input);
   if (input.type === "local") return { ...base, type: "local", path: resolve(input.path ?? DEFAULT_LOCAL_REPO) };
   return {
     ...base,
@@ -92,6 +109,7 @@ export function newDestination(input: CreateBackupDestinationInput): Destination
 }
 
 export function destinationLocation(d: Destination): string {
+  if (isCloud(d)) return `${CLOUD_PROVIDERS[d.type].label} : ${d.folder}`;
   return d.type === "local" ? d.path : `${d.endpoint}/${[d.bucket, d.prefix].filter(Boolean).join("/")}`;
 }
 

@@ -35,7 +35,6 @@ import {
   readOverrideRaw,
   removeServiceDefinition,
   serviceContainerId,
-  serviceLogs,
   pruneProjectImages,
   serviceRebuild,
   serviceRemove,
@@ -57,6 +56,7 @@ import {
   usesRollover,
 } from "./deployments.js";
 import { containerStats } from "./docker.js";
+import { deleteProjectTasks } from "./tasks.js";
 import { maskEnv, unmaskEnv } from "./envFile.js";
 import { FILE_CHANGED, editedFile, fileVersion } from "./fileVersion.js";
 import { createProjectWorkspace, scaffoldServiceCode } from "./generator.js";
@@ -292,6 +292,7 @@ export async function projectRoutes(app: FastifyInstance) {
     db.delete(serviceSettings).where(eq(serviceSettings.projectId, id)).run();
     db.delete(projectBackupSettings).where(eq(projectBackupSettings.projectId, id)).run();
     deleteProjectDeployments(id);
+    deleteProjectTasks(id);
     deleteGitSecrets(id);
     await syncCaddyImports().catch((err) => app.log.warn(err, "retrait de l'import Caddy du projet échoué, on continue le nettoyage"));
     await rm(dir, { recursive: true, force: true });
@@ -790,18 +791,6 @@ export async function projectRoutes(app: FastifyInstance) {
       return reply.code(409).send({ error: (err as Error).message });
     }
     return (await describeServices(project)).find((s) => s.name === name);
-  });
-
-  app.get("/api/projects/:id/services/:name/logs", async (request, reply) => {
-    const { id, name } = request.params as { id: string; name: string };
-    const project = db.select().from(projects).where(eq(projects.id, id)).get();
-    if (!project) return reply.code(404).send({ error: "Projet introuvable." });
-    try {
-      const logs = await serviceLogs(resolveProjectDir(project), name);
-      return { logs };
-    } catch (err) {
-      return reply.code(500).send({ error: `Impossible de récupérer les logs (le service tourne-t-il ?) : ${(err as Error).message}` });
-    }
   });
 
   app.get("/api/projects/:id/services/:name/stats", async (request, reply) => {

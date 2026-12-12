@@ -7,9 +7,13 @@ import {
   type ProjectBackupInfo,
   type ProjectSnapshots,
   backupSettingsSchema,
+  type CloudDestinationResult,
   createBackupDestinationSchema,
+  finishCloudDestinationSchema,
   projectBackupSettingsSchema,
+  reconnectCloudDestinationSchema,
   restoreRequestSchema,
+  startCloudDestinationSchema,
 } from "@containerpanel/shared";
 import { requireAuth } from "../auth/guard.js";
 import { config } from "../config.js";
@@ -26,8 +30,9 @@ import {
   requestProjectBackup,
   requestRestore,
 } from "./jobs.js";
+import { OAuthError, finishAuthorization, startAuthorization } from "./oauth.js";
 import { ResticError, checkRepository, listSnapshots, openOrInitRepository } from "./restic.js";
-import { DEFAULT_LOCAL_REPO, destinationLocation, newDestination, publicDestination, readBackupConfig, updateBackupConfig } from "./store.js";
+import { DEFAULT_LOCAL_REPO, destinationLocation, isCloud, newCloudDestination, newDestination, publicDestination, readBackupConfig, updateBackupConfig } from "./store.js";
 
 // Un dépôt dans le dossier des projets se sauvegarderait lui-même.
 function insideProjects(path: string): boolean {
@@ -41,6 +46,7 @@ export async function backupRoutes(app: FastifyInstance) {
   // Erreurs attendues : message lisible, sans trace dans les logs.
   app.setErrorHandler((err, _request, reply) => {
     if (err instanceof BackupRequestError) return reply.code(409).send({ error: err.message });
+    if (err instanceof OAuthError) return reply.code(400).send({ error: err.message });
     if (err instanceof ResticError) return reply.code(502).send({ error: err.message });
     if (err instanceof z.ZodError) return reply.code(400).send({ error: err.issues[0]?.message ?? "Requête invalide." });
     app.log.error(err);
@@ -96,6 +102,44 @@ export async function backupRoutes(app: FastifyInstance) {
     const outcome = await openOrInitRepository(destination);
     updateBackupConfig((c) => c.destinations.push(destination));
     return reply.code(201).send({ destination: publicDestination(destination), outcome, password: destination.password });
+  });
+
+  // Google Drive et Dropbox : on donne l'adresse où se connecter ; le fournisseur
+  // renvoie ensuite le navigateur vers la page des sauvegardes, qui appelle `finish`.
+  app.post("/api/backups/destinations/cloud", async (request) => {
+    const { origin, ...input } = startCloudDestinationSchema.parse(request.body);
+    const { provider, clientId, clientSecret } = input;
+    request.auditTarget = input.name;
+    return { url: startAuthorization(origin, { provider, clientId, clientSecret, target: { input: { origin, ...input } } }) };
+  });
+
+  app.post("/api/backups/destinations/:id/reconnect", async (request) => {
+    const { origin } = reconnectCloudDestinationSchema.parse(request.body);
+    const destination = findDestination((request.params as { id: string }).id);
+    if (!isCloud(destination)) throw new BackupRequestError("Cette destination n'a pas de connexion à renouveler.");
+    request.auditTarget = destination.name;
+    const { type: provider, clientId, clientSecret, id } = destination;
+    return { url: startAuthorization(origin, { provider, clientId, clientSecret, target: { destinationId: id } }) };
+  });
+
+  app.post("/api/backups/destinations/cloud/finish", async (request, reply) => {
+    const { state, code } = finishCloudDestinationSchema.parse(request.body);
+    const { request: started, refreshToken } = await finishAuthorization(state, code);
+    const { target } = started;
+    if ("destinationId" in target) {
+      const destination = findDestination(target.destinationId);
+      request.auditTarget = destination.name;
+      const updated = { ...destination, refreshToken } as typeof destination;
+      // Vérifié avant d'être enregistré : on a pu se connecter à un autre compte.
+      await checkRepository(updated);
+      updateBackupConfig((c) => (c.destinations = c.destinations.map((d) => (d.id === updated.id ? updated : d))));
+      return { destination: publicDestination(updated), password: null } satisfies CloudDestinationResult;
+    }
+    const destination = newCloudDestination(target.input, refreshToken);
+    request.auditTarget = destination.name;
+    await openOrInitRepository(destination);
+    updateBackupConfig((c) => c.destinations.push(destination));
+    return reply.code(201).send({ destination: publicDestination(destination), password: destination.password } satisfies CloudDestinationResult);
   });
 
   app.patch("/api/backups/destinations/:id", async (request) => {

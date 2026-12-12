@@ -1,6 +1,7 @@
-import { useState } from "react";
-import { Archive, KeyRound, PlugZap, Plus, Trash2 } from "lucide-react";
-import type { BackupDestination, BackupOverview } from "@containerpanel/shared";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { Archive, KeyRound, Link2, PlugZap, Plus, Trash2 } from "lucide-react";
+import { CLOUD_PROVIDERS, type BackupDestination, type BackupOverview, type CloudDestinationResult } from "@containerpanel/shared";
 import DestinationForm from "../../components/backups/DestinationForm";
 import ScheduleForm from "../../components/backups/ScheduleForm";
 import { RunsTable, formatDate, useBackupOverview } from "../../components/backups/shared";
@@ -20,6 +21,13 @@ import {
 } from "../../components/ui";
 import { api, ApiError } from "../../lib/api";
 
+const TYPES: Record<BackupDestination["type"], string> = {
+  s3: "S3",
+  local: "local",
+  drive: CLOUD_PROVIDERS.drive.label,
+  dropbox: CLOUD_PROVIDERS.dropbox.label,
+};
+
 export default function AdminBackups() {
   const { overview, setOverview, refresh, busy } = useBackupOverview();
   const [adding, setAdding] = useState(false);
@@ -38,6 +46,36 @@ export default function AdminBackups() {
     }
   }
 
+  // Retour de Google ou Dropbox. Le code ne sert qu'une fois : il quitte l'adresse
+  // tout de suite, et un second rendu ne doit pas le renvoyer.
+  const [params, setParams] = useSearchParams();
+  const [connecting, setConnecting] = useState(false);
+  const handled = useRef(false);
+  useEffect(() => {
+    const state = params.get("state");
+    const code = params.get("code");
+    const refused = params.get("error");
+    if (!state || (!code && !refused) || handled.current) return;
+    handled.current = true;
+    setParams({}, { replace: true });
+    if (!code) {
+      setError(refused === "access_denied" ? "Connexion annulée." : `Connexion refusée (${/^[a-z_]{1,40}$/.test(refused!) ? refused : "erreur inconnue"}).`);
+      return;
+    }
+    setConnecting(true);
+    void attempt(async () => {
+      const { destination, password } = await api.post<CloudDestinationResult>("/api/backups/destinations/cloud/finish", { state, code });
+      if (password) setRevealed({ name: destination.name, password });
+      else setNotice(`« ${destination.name} » : reconnecté.`);
+      await refresh();
+    }).finally(() => setConnecting(false));
+  }, [params, setParams, refresh]);
+
+  const reconnect = (d: BackupDestination) =>
+    attempt(async () => {
+      const { url } = await api.post<{ url: string }>(`/api/backups/destinations/${d.id}/reconnect`, { origin: window.location.origin });
+      window.location.assign(url);
+    });
   const runAll = () => attempt(async () => setOverview(await api.post<BackupOverview>("/api/backups/run")));
   const toggle = (d: BackupDestination) =>
     attempt(async () => setOverview(await api.patch<BackupOverview>(`/api/backups/destinations/${d.id}`, { enabled: !d.enabled })));
@@ -89,6 +127,13 @@ export default function AdminBackups() {
           </StatusDot>
         </Panel>
       )}
+      {connecting && (
+        <Panel className="px-3.5 py-2.5">
+          <StatusDot tone="warn" pulse>
+            Connexion et préparation du dépôt… Quelques minutes la première fois : gardez cette page ouverte.
+          </StatusDot>
+        </Panel>
+      )}
       {error && <ErrorText>{error}</ErrorText>}
       {notice && <p className="text-[13px] text-ok">{notice}</p>}
 
@@ -129,7 +174,7 @@ export default function AdminBackups() {
           />
         )}
         {overview.destinations.length === 0 && !adding && (
-          <EmptyState>Aucune destination. Ajoutez un stockage S3 ou un dossier du serveur pour commencer.</EmptyState>
+          <EmptyState>Aucune destination. Ajoutez un stockage S3, Google Drive, Dropbox ou un dossier du serveur pour commencer.</EmptyState>
         )}
         {overview.destinations.map((d) => (
           <div
@@ -139,7 +184,7 @@ export default function AdminBackups() {
             <div className="min-w-0">
               <div className="font-semibold">
                 {d.name}
-                <Tag className="ml-2">{d.type === "s3" ? "S3" : "local"}</Tag>
+                <Tag className="ml-2">{TYPES[d.type]}</Tag>
               </div>
               <div className="break-all font-mono text-[11px] text-slate-400">{d.location}</div>
             </div>
@@ -148,6 +193,11 @@ export default function AdminBackups() {
               <IconButton label="Tester la connexion" onClick={() => test(d)} disabled={testing !== null}>
                 <PlugZap size={14} className={testing === d.id ? "animate-pulse" : ""} />
               </IconButton>
+              {(d.type === "drive" || d.type === "dropbox") && (
+                <IconButton label={`Reconnecter à ${TYPES[d.type]}`} onClick={() => reconnect(d)} disabled={busy}>
+                  <Link2 size={14} />
+                </IconButton>
+              )}
               <IconButton label="Afficher le mot de passe du dépôt" onClick={() => reveal(d)}>
                 <KeyRound size={14} />
               </IconButton>
@@ -160,7 +210,7 @@ export default function AdminBackups() {
         {onlySameDisk && (
           <p className="border-t border-slate-800 px-3.5 py-2.5 text-xs text-warn">
             Vos sauvegardes sont sur le même disque que vos projets : elles protègent d'une erreur, pas d'une panne du serveur. Ajoutez
-            une destination S3 ou un autre disque.
+            une destination distante ou un autre disque.
           </p>
         )}
       </Panel>

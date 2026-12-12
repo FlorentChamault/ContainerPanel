@@ -203,6 +203,41 @@ const MIGRATIONS: Migration[] = [
       db.exec("CREATE INDEX git_deployments_lookup ON git_deployments(project_id, created_at)");
     },
   },
+  {
+    version: 6,
+    name: "réglages du panel et tâches planifiées",
+    up(db) {
+      db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+      db.exec(`
+        CREATE TABLE scheduled_tasks (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          service TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          command TEXT NOT NULL,
+          user TEXT,
+          schedule TEXT NOT NULL,
+          timeout_minutes INTEGER NOT NULL,
+          enabled INTEGER NOT NULL,
+          created_at INTEGER NOT NULL
+        )
+      `);
+      db.exec(`
+        CREATE TABLE task_runs (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL,
+          trigger TEXT NOT NULL,
+          status TEXT NOT NULL,
+          exit_code INTEGER,
+          message TEXT,
+          started_at INTEGER NOT NULL,
+          finished_at INTEGER
+        )
+      `);
+      db.exec("CREATE INDEX task_runs_lookup ON task_runs(task_id, started_at)");
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

@@ -1,0 +1,11 @@
+[Unit]
+Description=ContainerPanel — déclencheur de la lecture du pare-feu (demande écrite par le panel)
+
+# Même principe que containerpanel-caddy-restart.path : le panel (sandboxé) écrit
+# ce fichier, systemd démarre le service root, qui le supprime avant d'agir.
+[Path]
+PathExists=__INSTALL_DIR__/data/firewall/request
+Unit=__UNIT_PREFIX__-firewall.service
+
+[Install]
+WantedBy=multi-user.target

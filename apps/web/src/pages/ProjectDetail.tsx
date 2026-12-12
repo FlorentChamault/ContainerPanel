@@ -8,8 +8,10 @@ import EnvFileEditor from "../components/EnvFileEditor";
 import Deployments, { isActive } from "../components/git/Deployments";
 import GitPanel from "../components/git/GitPanel";
 import LineChart from "../components/LineChart";
+import LogViewer from "../components/LogViewer";
 import NetworkPanel from "../components/NetworkPanel";
 import ProjectCaddyEditor from "../components/ProjectCaddyEditor";
+import Tasks from "../components/tasks/Tasks";
 import ZeroDowntimePanel from "../components/ZeroDowntimePanel";
 import {
   Button,
@@ -54,13 +56,14 @@ interface ServiceMetricSample {
   netTxBps: number;
 }
 
-type MainTab = "containers" | "deployments" | "settings" | "backups" | "monitoring" | "logs" | "terminal";
+type MainTab = "containers" | "deployments" | "settings" | "backups" | "tasks" | "monitoring" | "logs" | "terminal";
 
 const TABS: { id: MainTab; label: string }[] = [
   { id: "containers", label: "Containers" },
   { id: "deployments", label: "Déploiements" },
   { id: "settings", label: "Settings" },
   { id: "backups", label: "Sauvegardes" },
+  { id: "tasks", label: "Tâches" },
   { id: "monitoring", label: "Monitoring" },
   { id: "logs", label: "Logs" },
   { id: "terminal", label: "Terminal" },
@@ -77,7 +80,7 @@ export default function ProjectDetail() {
   const [pending, setPending] = useState<string | null>(null);
   const [mainTab, setMainTab] = useState<MainTab>("containers");
   const [selectedService, setSelectedService] = useState<string | null>(null);
-  const [logs, setLogs] = useState<string | null>(null);
+  const [logService, setLogService] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<ServiceMetricSample[]>([]);
   const [composePending, setComposePending] = useState(false);
   const [pulling, setPulling] = useState(false);
@@ -182,26 +185,6 @@ export default function ProjectDetail() {
       setError(err instanceof ApiError ? err.message : "Erreur lors de la mise à jour.");
     }
   }
-
-  useEffect(() => {
-    if (mainTab !== "logs" || !id || !selectedService) return;
-    let cancelled = false;
-    setLogs(null);
-    async function poll() {
-      try {
-        const data = await api.get<{ logs: string }>(`/api/projects/${id}/services/${selectedService}/logs`);
-        if (!cancelled) setLogs(data.logs);
-      } catch (err) {
-        if (!cancelled) setLogs(err instanceof ApiError ? err.message : "Erreur de récupération des logs.");
-      }
-    }
-    poll();
-    const interval = setInterval(poll, 3000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [mainTab, id, selectedService]);
 
   useEffect(() => {
     if (mainTab !== "monitoring" || !id || !selectedService) return;
@@ -317,7 +300,8 @@ export default function ProjectDetail() {
   const deploying = !!activeDeployment || services.some((s) => s.deployment?.state === "running");
 
   function openService(tab: "logs" | "terminal", serviceName: string) {
-    setSelectedService(serviceName);
+    if (tab === "logs") setLogService(serviceName);
+    else setSelectedService(serviceName);
     setMainTab(tab);
   }
 
@@ -719,8 +703,16 @@ export default function ProjectDetail() {
       {/* ---------- Sauvegardes ---------- */}
       {mainTab === "backups" && id && <ProjectBackups projectId={id} projectName={project.name} />}
 
-      {/* ---------- Monitoring, Logs & Terminal ---------- */}
-      {(mainTab === "monitoring" || mainTab === "logs" || mainTab === "terminal") &&
+      {/* ---------- Tâches planifiées ---------- */}
+      {mainTab === "tasks" && id && <Tasks projectId={id} services={services} />}
+
+      {/* ---------- Logs ---------- */}
+      {mainTab === "logs" && id && (
+        <LogViewer projectId={id} services={services.map((s) => s.name)} service={logService} onService={setLogService} />
+      )}
+
+      {/* ---------- Monitoring & Terminal ---------- */}
+      {(mainTab === "monitoring" || mainTab === "terminal") &&
         (services.length === 0 ? (
           <Panel>
             <EmptyState>Aucun service.</EmptyState>
@@ -761,15 +753,6 @@ export default function ProjectDetail() {
               <Suspense fallback={<Loading />}>
                 <TerminalView projectId={id} service={selectedService} />
               </Suspense>
-            )}
-
-            {mainTab === "logs" && (
-              <Panel>
-                <PanelHeader title={`Logs · ${selectedService ?? ""}`} />
-                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-b-md bg-slate-950 px-3.5 py-3 font-mono text-[11.5px] leading-relaxed text-slate-300">
-                  {logs ?? "Chargement…"}
-                </pre>
-              </Panel>
             )}
           </div>
         ))}

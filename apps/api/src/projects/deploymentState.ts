@@ -47,7 +47,8 @@ export async function trackOperation<T>(projectId: string, operation: () => Prom
   }
 }
 
-export const hasManualOperation = (projectId: string) => (manualOperations.get(projectId) ?? 0) > 0;
+export const hasManualOperation = (projectId?: string) =>
+  projectId === undefined ? [...manualOperations.values()].some((n) => n > 0) : (manualOperations.get(projectId) ?? 0) > 0;
 
 // Remplacement sans coupure en cours.
 export function isReplacing(projectId?: string, service?: string): boolean {

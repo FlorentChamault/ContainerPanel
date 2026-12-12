@@ -6,11 +6,12 @@ import AdminArea from "./pages/admin/AdminArea";
 import AdminBackups from "./pages/admin/AdminBackups";
 import AdminCaddy from "./pages/admin/AdminCaddy";
 import AdminEvents from "./pages/admin/AdminEvents";
-import AdminImages from "./pages/admin/AdminImages";
+import AdminFirewall from "./pages/admin/AdminFirewall";
 import AdminNotifications from "./pages/admin/AdminNotifications";
 import AdminSecurity from "./pages/admin/AdminSecurity";
 import AdminServices from "./pages/admin/AdminServices";
 import AdminSsh from "./pages/admin/AdminSsh";
+import AdminStorage from "./pages/admin/AdminStorage";
 import AdminUpdates from "./pages/admin/AdminUpdates";
 import AddService from "./pages/AddService";
 import Dashboard from "./pages/Dashboard";
@@ -41,7 +42,9 @@ export default function App() {
               <Route index element={<Navigate to="events" replace />} />
               <Route path="events" element={<AdminEvents />} />
               <Route path="services" element={<AdminServices />} />
-              <Route path="images" element={<AdminImages />} />
+              <Route path="storage" element={<AdminStorage />} />
+              <Route path="images" element={<Navigate to="/admin/storage" replace />} />
+              <Route path="firewall" element={<AdminFirewall />} />
               <Route path="caddy" element={<AdminCaddy />} />
               <Route path="ssh" element={<AdminSsh />} />
               <Route path="backups" element={<AdminBackups />} />

@@ -38,7 +38,7 @@ for template in "$INSTALL_DIR"/scripts/containerpanel-*.template; do
 done
 
 # Dossiers où l'API dépose ses demandes (surveillés par les .path).
-for dir in update caddy-restart; do
+for dir in update caddy-restart firewall; do
   install -d -o "$SERVICE_USER" -g "$SERVICE_USER" "$INSTALL_DIR/data/$dir"
 done
 

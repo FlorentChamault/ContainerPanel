@@ -33,7 +33,11 @@ export const config = {
   sshDir: resolve(join(dirname(process.env.DATABASE_PATH ?? "./data/containerpanel.sqlite"), "ssh")),
   // Sortie des déploiements depuis Git, un fichier 0600 par déploiement.
   deploymentLogsDir: resolve(join(dirname(projectsRoot), "deployments")),
+  // Sortie des tâches planifiées, un fichier 0600 par exécution.
+  taskLogsDir: resolve(join(dirname(projectsRoot), "tasks")),
   resticImage: process.env.RESTIC_IMAGE ?? "restic/restic:0.19.1",
+  // Fournit le programme rclone, pour Google Drive et Dropbox.
+  rcloneImage: process.env.RCLONE_IMAGE ?? "rclone/rclone:1.76.1",
   caddyAdminUrl: process.env.CADDY_ADMIN_URL ?? "http://127.0.0.1:2019",
   caddyfilePath: process.env.CADDYFILE_PATH ?? "/etc/caddy/Caddyfile",
   projectPortRangeStart: Number(process.env.PROJECT_PORT_RANGE_START ?? 8100),

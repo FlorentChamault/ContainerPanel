@@ -10,6 +10,7 @@ import { listServices, serviceContainerId } from "../projects/compose.js";
 import { isDeploying } from "../projects/deploymentState.js";
 import { containerStats } from "../projects/docker.js";
 import { resolveProjectDir } from "../projects/paths.js";
+import { checkDisks } from "../storage/alerts.js";
 import { clearServiceDownAlert, evaluateThreshold, notifyServiceDown, notifyServiceHealth } from "./alerts.js";
 import { parseCpuPercent, parseMemUsageBytes, parseNetIOBytes } from "./parse.js";
 import { readNetCounters } from "../system/network.js";
@@ -55,7 +56,8 @@ async function collectSystemSample(log: { warn: (obj: unknown, msg: string) => v
 
   await evaluateThreshold("cpu", "Charge CPU", (cpuLoad1 / os.cpus().length) * 100, config.alertCpuThreshold, log);
   await evaluateThreshold("mem", "Mémoire", (memUsed / memTotal) * 100, config.alertMemThreshold, log);
-  await evaluateThreshold("disk", "Disque", (diskUsed / diskTotal) * 100, config.alertDiskThreshold, log);
+  // Sans attendre : une alerte peut déclencher un nettoyage de plusieurs minutes.
+  void checkDisks(log);
 }
 
 async function collectServiceSamples(log: { warn: (obj: unknown, msg: string) => void }) {

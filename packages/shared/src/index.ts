@@ -282,15 +282,6 @@ export const projectImageSummarySchema = z.object({
 });
 export type ProjectImageSummary = z.infer<typeof projectImageSummarySchema>;
 
-export const dockerImageSummarySchema = z.object({
-  id: z.string(),
-  repository: z.string(),
-  tag: z.string(),
-  sizeBytes: z.number(),
-  createdSince: z.string(),
-});
-export type DockerImageSummary = z.infer<typeof dockerImageSummarySchema>;
-
 // --- Template WordPress ---
 
 const domainSchema = z
@@ -488,10 +479,40 @@ export const createBackupDestinationSchema = z.discriminatedUnion("type", [
 ]);
 export type CreateBackupDestinationInput = z.infer<typeof createBackupDestinationSchema>;
 
+// Google Drive et Dropbox : la connexion passe par le site du fournisseur, qui
+// renvoie ensuite le navigateur sur la page des sauvegardes (?code=…&state=…).
+export const cloudProviderSchema = z.enum(["drive", "dropbox"]);
+export type CloudProvider = z.infer<typeof cloudProviderSchema>;
+export const CLOUD_PROVIDERS: Record<CloudProvider, { label: string }> = {
+  drive: { label: "Google Drive" },
+  dropbox: { label: "Dropbox" },
+};
+export const CLOUD_REDIRECT_PATH = "/admin/backups";
+
+const originSchema = z.string().regex(/^https?:\/\/[^\s/]+$/, "Adresse du panel invalide.");
+export const startCloudDestinationSchema = z.object({
+  origin: originSchema,
+  provider: cloudProviderSchema,
+  name: destinationNameSchema,
+  clientId: z.string().trim().min(1).max(256),
+  clientSecret: z.string().trim().min(1).max(512),
+  folder: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._ -]{0,62}$/, "Nom de dossier invalide (lettres, chiffres, espaces, . _ -)."),
+  password: repositoryPasswordSchema,
+});
+export type StartCloudDestinationInput = z.infer<typeof startCloudDestinationSchema>;
+export const reconnectCloudDestinationSchema = z.object({ origin: originSchema });
+export const finishCloudDestinationSchema = z.object({ state: z.string().min(1).max(200), code: z.string().min(1).max(4096) });
+
+// `password` : null pour une reconnexion, la destination existait déjà.
+export interface CloudDestinationResult {
+  destination: BackupDestination;
+  password: string | null;
+}
+
 // Vue publique d'une destination : jamais les secrets.
 export const backupDestinationSchema = z.object({
   id: z.string(),
-  type: z.enum(["local", "s3"]),
+  type: z.enum(["local", "s3", "drive", "dropbox"]),
   name: z.string(),
   enabled: z.boolean(),
   location: z.string(),
@@ -756,3 +777,192 @@ export const notificationOverviewSchema = z.object({
   emailTo: z.string().nullable(),
 });
 export type NotificationOverview = z.infer<typeof notificationOverviewSchema>;
+
+// --- Stockage et nettoyage (Admin Area > Stockage) ---
+
+export const storageSettingsSchema = z
+  .object({
+    // Alertes, en % d'occupation de chaque disque utilisé par le panel ou Docker.
+    warningPercent: z.number().int().min(50).max(98),
+    criticalPercent: z.number().int().min(51).max(99),
+    // Chaque nuit, et dès qu'un disque passe un seuil d'alerte.
+    autoClean: z.boolean(),
+    // Cache de build et images nommées : ne touche à rien de plus récent.
+    keepDays: z.number().int().min(1).max(365),
+    // Aussi les images nommées dont aucun conteneur ni projet ne se sert.
+    unusedImages: z.boolean(),
+  })
+  .refine((s) => s.warningPercent < s.criticalPercent, { message: "Le seuil d'avertissement doit être inférieur au seuil critique." });
+export type StorageSettings = z.infer<typeof storageSettingsSchema>;
+
+export interface StorageDisk {
+  path: string;
+  totalBytes: number;
+  usedBytes: number;
+  percent: number;
+}
+
+export interface StorageImage {
+  id: string;
+  // « dépôt:tag » ; vide pour une image laissée par un rebuild.
+  names: string[];
+  // Place rendue si on la supprime seule / taille totale, couches partagées comprises.
+  uniqueBytes: number;
+  totalBytes: number;
+  createdAt: string;
+  // Qui s'en sert ; null = supprimable.
+  usedBy: string | null;
+}
+
+export interface StorageContainer {
+  id: string;
+  name: string;
+  image: string;
+  status: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface StorageVolume {
+  name: string;
+  anonymous: boolean;
+  // Projet Compose qui l'a créé, d'après son étiquette.
+  composeProject: string | null;
+  sizeBytes: number;
+}
+
+export interface CleanupRun {
+  at: string;
+  trigger: "manual" | "schedule" | "alert";
+  freedBytes: number;
+  removed: number;
+  errors: string[];
+}
+
+export interface StorageReport {
+  disks: StorageDisk[];
+  usage: { images: number; containers: number; volumes: number; buildCache: number };
+  images: StorageImage[];
+  // Conteneurs arrêtés qui n'appartiennent à aucun projet du panel.
+  containers: StorageContainer[];
+  // Volumes qu'aucun conteneur n'utilise et qu'aucun projet ne déclare.
+  volumes: StorageVolume[];
+  buildCacheReclaimable: number;
+  // Un projet illisible empêche de savoir ce qui sert : ni volume ni image nommée supprimables.
+  blocked: string | null;
+  settings: StorageSettings;
+  lastCleanup: CleanupRun | null;
+}
+
+const dockerIdSchema = z.string().regex(/^(?:sha256:)?[0-9a-f]{12,64}$/, "Identifiant invalide.");
+export const cleanStorageSchema = z.object({
+  danglingImages: z.boolean(),
+  // Cache de build non utilisé depuis N jours ; null = ne pas y toucher.
+  buildCacheDays: z.number().int().min(0).max(365).nullable(),
+  images: z.array(dockerIdSchema).max(500),
+  containers: z.array(dockerIdSchema).max(500),
+  volumes: z.array(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/, "Nom de volume invalide.")).max(500),
+});
+export type CleanStorageInput = z.infer<typeof cleanStorageSchema>;
+
+// --- Logs des services ---
+
+const optionalDate = z.iso.datetime({ offset: true }).optional();
+export const logQuerySchema = z.object({
+  // Noms séparés par des virgules ; absent = tous les services.
+  services: z
+    .string()
+    .transform((v) => v.split(",").filter(Boolean))
+    .optional(),
+  since: optionalDate,
+  until: optionalDate,
+  // Mots tous présents dans la ligne, sans casse ; « -mot » l'exclut.
+  q: z.string().max(200).optional(),
+  errors: z.enum(["true", "false"]).transform((v) => v === "true").optional(),
+  limit: z.coerce.number().int().min(1).max(5000).default(500),
+});
+export type LogQuery = z.output<typeof logQuerySchema>;
+
+export interface LogLine {
+  service: string;
+  at: string;
+  text: string;
+}
+export interface LogResult {
+  // Les plus récentes, dans l'ordre chronologique.
+  lines: LogLine[];
+  // Nombre total de lignes trouvées, dont seules les dernières sont renvoyées.
+  matched: number;
+  // Journal trop volumineux : une partie n'a pas été fouillée.
+  incomplete: boolean;
+  // Heure du serveur au début de la lecture : d'où reprendre pour suivre en direct.
+  readAt: string;
+}
+
+// --- Tâches planifiées d'un projet ---
+
+export const taskInputSchema = z.object({
+  name: z.string().trim().min(1, "Le nom est requis.").max(64),
+  service: z.string().min(1).max(63),
+  // exec : dans le conteneur en marche. run : dans un conteneur neuf, retiré à la fin.
+  mode: z.enum(["exec", "run"]),
+  command: z.string().trim().min(1, "La commande est requise.").max(2000),
+  user: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,31})?$/, "Utilisateur invalide : attendu un nom, un uid, ou uid:gid.")
+    .nullable(),
+  // Cinq champs cron, à l'heure du serveur.
+  schedule: z.string().trim().min(1).max(100),
+  timeoutMinutes: z.number().int().min(1).max(1440),
+  enabled: z.boolean(),
+});
+export type TaskInput = z.infer<typeof taskInputSchema>;
+
+export interface TaskRun {
+  id: string;
+  trigger: "schedule" | "manual";
+  status: "running" | "success" | "failed";
+  exitCode: number | null;
+  message: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface ScheduledTask extends TaskInput {
+  id: string;
+  nextRunAt: string | null;
+  // Les plus récentes d'abord.
+  runs: TaskRun[];
+}
+
+// --- Pare-feu et ports ouverts (Admin Area > Pare-feu) ---
+
+export type PortExposure = "public" | "restricted" | "blocked" | "local";
+
+export interface ListeningPort {
+  port: number;
+  protocol: "tcp" | "udp";
+  addresses: string[];
+  // Conteneur ou programme à l'écoute.
+  owner: string | null;
+  // Publié par Docker : le trafic ne passe pas par les règles UFW.
+  docker: boolean;
+  exposure: PortExposure;
+}
+
+export interface FirewallRule {
+  to: string;
+  action: string;
+  from: string;
+  comment: string | null;
+}
+
+export interface FirewallReport {
+  // absent : UFW n'est pas installé.
+  ufw: "active" | "inactive" | "absent";
+  defaultIncoming: string | null;
+  rules: FirewallRule[];
+  ports: ListeningPort[];
+  checkedAt: string;
+}

@@ -17,11 +17,11 @@ Le panel envoie ses events vers Discord, Slack, Telegram ou ntfy. Tout se règle
 
 | Niveau | Exemples |
 | --- | --- |
-| Urgence | Service arrêté ou défaillant, sauvegarde ou restauration échouée |
-| Avertissement | CPU, mémoire ou disque au-dessus du seuil, adresse bloquée après des échecs de connexion, double authentification désactivée |
+| Urgence | Service arrêté ou défaillant, sauvegarde ou restauration échouée, disque au-dessus du seuil critique |
+| Avertissement | CPU ou mémoire au-dessus du seuil, disque au-dessus du premier seuil, tâche planifiée échouée, adresse bloquée après des échecs de connexion, double authentification désactivée |
 | Info | Retour à la normale, nouvelle version disponible |
 
-Chaque canal a son niveau minimal. Un seuil système n'alerte que s'il est dépassé pendant 5 mesures de suite (2 min 30 par défaut), pour ignorer les pics d'un build.
+Chaque canal a son niveau minimal. Un seuil système n'alerte que s'il est dépassé pendant 5 mesures de suite (2 min 30 par défaut), pour ignorer les pics d'un build. Les seuils du disque se règlent dans **Admin Area > Stockage** (voir [maintenance.md](maintenance.md)).
 
 Un envoi qui échoue est retenté deux fois. Si cela ne suffit pas, l'erreur s'affiche à côté du canal. Le message est alors perdu, mais l'event reste dans **Admin Area > Events**.
 

@@ -1,15 +1,40 @@
 # Sauvegardes et restauration
 
-ContainerPanel sauvegarde vos projets avec [restic](https://restic.net) : chiffré, dédupliqué, vers un dossier du serveur ou un stockage compatible S3. Rien à installer : restic tourne dans un conteneur Docker, le temps de l'opération.
+ContainerPanel sauvegarde vos projets avec [restic](https://restic.net) : chiffré, dédupliqué, vers un stockage compatible S3, Google Drive, Dropbox ou un dossier du serveur. Rien à installer : restic tourne dans un conteneur Docker, le temps de l'opération.
 
 ## Mise en route
 
-1. Dans **Admin Area > Backups**, ajoutez une destination : Cloudflare R2, Backblaze B2, Scaleway, AWS, un autre service compatible S3, ou un dossier du serveur.
+1. Dans **Admin Area > Backups**, ajoutez une destination : Cloudflare R2, Backblaze B2, Scaleway, AWS, un autre service compatible S3, [Google Drive ou Dropbox](#google-drive-et-dropbox), ou un dossier du serveur.
 2. **Copiez le mot de passe du dépôt hors du serveur.** Les sauvegardes sont chiffrées avec lui. Si vous perdez le serveur et ce mot de passe, elles sont illisibles, pour vous comme pour nous.
 3. Activez la planification et choisissez combien de sauvegardes conserver.
 4. Lancez « Tout sauvegarder » une première fois et vérifiez le résultat.
 
 Chaque sauvegarde est envoyée à toutes les destinations actives. Un dossier sur le même disque que vos projets protège d'une erreur de manipulation, pas d'une panne : ajoutez au moins une destination distante.
+
+## Google Drive et Dropbox
+
+Le panel se connecte avec **votre propre application** Google ou Dropbox, gratuite et à créer une seule fois : aucun intermédiaire n'a accès à vos fichiers. Il doit être ouvert par son domaine en HTTPS. L'adresse de redirection à recopier est affichée dans le formulaire ; elle a la forme `https://<votre panel>/admin/backups`.
+
+**Google Drive**
+
+1. Sur [console.cloud.google.com](https://console.cloud.google.com), créez un projet et activez l'**API Google Drive**.
+2. Dans **Google Auth Platform**, configurez l'application en type **Externe**, puis, dans **Audience**, publiez-la **En production**. En mode « Test », Google coupe l'accès au bout de 7 jours et les sauvegardes s'arrêtent.
+3. Dans **Clients**, créez un client de type **Application Web** avec l'adresse de redirection, puis copiez son ID et son code secret dans le panel.
+
+Le panel ne demande que l'accès aux fichiers qu'il crée (`drive.file`) : il ne peut pas lire le reste de votre Drive.
+
+**Dropbox**
+
+1. Sur [dropbox.com/developers/apps](https://www.dropbox.com/developers/apps), créez une application **Scoped access**, accès **App folder** : elle ne voit que son propre dossier.
+2. Onglet **Permissions** : cochez `account_info.read`, `files.metadata.read`, `files.metadata.write`, `files.content.read` et `files.content.write`, puis **Submit**. À faire avant de vous connecter.
+3. Onglet **Settings** : ajoutez l'adresse de redirection, puis copiez l'App key et l'App secret dans le panel.
+
+À savoir :
+
+- Ces services sont plus lents qu'un stockage S3 et limitent le nombre de requêtes. Pour plusieurs dizaines de gigaoctets, préférez R2 ou B2.
+- Si l'accès est révoqué ou expire, les sauvegardes échouent et vous êtes prévenu. Utilisez alors **Reconnecter** à côté de la destination : le dépôt et son mot de passe ne changent pas.
+- Ne renommez pas et ne triez pas les fichiers du dossier : le dépôt deviendrait illisible.
+- La première connexion construit une petite image Docker (restic et rclone), puis crée le dépôt : comptez quelques minutes.
 
 ## Ce qui est sauvegardé
 
@@ -47,7 +72,7 @@ Dans l'onglet **Sauvegardes** du projet, choisissez une sauvegarde, puis « Rest
 ## Repartir sur un nouveau serveur
 
 1. Installez ContainerPanel ([INSTALL.md](INSTALL.md)).
-2. Dans **Admin Area > Backups**, ajoutez la même destination, en renseignant le **mot de passe du dépôt** que vous avez conservé.
+2. Dans **Admin Area > Backups**, ajoutez la même destination (pour Google Drive et Dropbox, avec la même application et le même dossier), en renseignant le **mot de passe du dépôt** que vous avez conservé.
 3. Recréez chaque projet avec son nom d'origine, puis restaurez-le, fichiers compris.
 
 Les réglages du panel (`.env`, Caddyfile, clé SSH) se récupèrent à la main avec restic :
@@ -65,6 +90,6 @@ Ce dépôt est un dépôt restic standard : toutes vos sauvegardes restent lisib
 
 ## Fichiers et variables
 
-- `data/restic/config.json` (lisible par le seul utilisateur du panel) : destinations, clés d'accès et mots de passe des dépôts.
+- `data/restic/config.json` (lisible par le seul utilisateur du panel) : destinations, clés d'accès, jetons Google et Dropbox, mots de passe des dépôts.
 - `data/restic/repo` : dépôt local par défaut.
 - `BACKUP_DIR` et `RESTIC_IMAGE`, dans `.env`, changent le dossier de travail et la version de restic.

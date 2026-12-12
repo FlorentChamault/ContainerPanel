@@ -122,3 +122,36 @@ export const gitDeployments = sqliteTable("git_deployments", {
   startedAt: integer("started_at", { mode: "timestamp_ms" }),
   finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
 });
+
+// Réglages du panel modifiables depuis l'interface, sans secret (ceux-là vont
+// dans data/secrets/). Pas de ligne = valeurs par défaut.
+export const settings = sqliteTable("settings", {
+  key: text("key").primaryKey(),
+  value: text("value", { mode: "json" }).notNull(),
+});
+
+export const scheduledTasks = sqliteTable("scheduled_tasks", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id").notNull(),
+  name: text("name").notNull(),
+  service: text("service").notNull(),
+  mode: text("mode", { enum: ["exec", "run"] }).notNull(),
+  command: text("command").notNull(),
+  user: text("user"),
+  schedule: text("schedule").notNull(),
+  timeoutMinutes: integer("timeout_minutes").notNull(),
+  enabled: integer("enabled", { mode: "boolean" }).notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+// La sortie de la commande est dans un fichier à part (voir projects/tasks.ts).
+export const taskRuns = sqliteTable("task_runs", {
+  id: text("id").primaryKey(),
+  taskId: text("task_id").notNull(),
+  trigger: text("trigger", { enum: ["schedule", "manual"] }).notNull(),
+  status: text("status", { enum: ["running", "success", "failed"] }).notNull(),
+  exitCode: integer("exit_code"),
+  message: text("message"),
+  startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
+  finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+});

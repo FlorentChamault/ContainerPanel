@@ -9,10 +9,12 @@ Panel web auto-hébergé pour gérer ses projets Docker personnels (PHP, Node.js
   - Les projets peuvent être regroupés sous un projet parent, avec un réseau Docker partagé.
 - **Services.**
   - Démarrer, arrêter, redémarrer, reconstruire et supprimer, service par service ou pour toute la stack.
-  - Logs en direct, CPU et mémoire par service, images et volumes du projet.
+  - Logs en direct, avec recherche, filtre des erreurs, période et export (voir [`docs/maintenance.md`](docs/maintenance.md)).
+  - CPU et mémoire par service, images et volumes du projet.
   - Terminal dans le navigateur, pour ouvrir un shell dans un conteneur sans passer par SSH.
 - **Déploiement depuis Git.** Un `git push` sur GitHub, GitLab, Gitea ou Forgejo met le projet à jour : seuls les services concernés sont recréés, et chaque déploiement garde son commit, son résultat et son journal (voir [`docs/deployments.md`](docs/deployments.md)).
 - **Catalogue de services.** PostgreSQL, MySQL, Redis et stockage S3 en un clic, avec mots de passe générés, volume et healthcheck (voir [`docs/services.md`](docs/services.md)).
+- **Tâches planifiées.** Une commande lancée à heures fixes dans un service, avec historique, sortie et alerte en cas d'échec (voir [`docs/tasks.md`](docs/tasks.md)).
 - **Domaines et HTTPS.** Chaque projet a son fichier Caddy, importé par le Caddyfile principal. La configuration est validée avant d'être appliquée à chaud, avec un certificat TLS automatique.
 - **Édition en ligne** du `.env`, du `docker-compose.yml` et de la configuration Caddy. Chaque fichier est vérifié et comparé à la version actuelle avant d'être enregistré, et les secrets du `.env` restent masqués.
 - **Sécurité.** Double authentification (TOTP), blocage après plusieurs échecs de connexion, et journal d'audit des connexions et des actions (voir [`docs/security.md`](docs/security.md)).
@@ -21,7 +23,8 @@ Panel web auto-hébergé pour gérer ses projets Docker personnels (PHP, Node.js
   - Alertes sur Discord, Slack, Telegram, ntfy ou par e-mail : seuil dépassé, service arrêté ou défaillant, sauvegarde échouée (voir [`docs/notifications.md`](docs/notifications.md)).
 - **Recherche rapide** avec ⌘K / Ctrl+K.
 - **Rebuild sans coupure.** Le panel affiche le healthcheck Docker de chaque service, et peut attendre que la nouvelle version soit saine avant de basculer le trafic (voir [`docs/healthchecks.md`](docs/healthchecks.md)).
-- **Sauvegardes chiffrées et restauration.** Bases (PostgreSQL, MySQL, MariaDB), volumes et fichiers, planifiés vers un stockage S3 ou un dossier du serveur (voir [`docs/backups.md`](docs/backups.md)).
+- **Sauvegardes chiffrées et restauration.** Bases (PostgreSQL, MySQL, MariaDB), volumes et fichiers, planifiés vers un stockage S3, Google Drive, Dropbox ou un dossier du serveur (voir [`docs/backups.md`](docs/backups.md)).
+- **Entretien du serveur.** Nettoyage des images, du cache et des volumes inutilisés, à la main ou chaque nuit, alertes avant que le disque soit plein, et liste des ports ouverts (voir [`docs/maintenance.md`](docs/maintenance.md)).
 - **Mises à jour en un clic.** Elles installent la dernière version publiée. La base est sauvegardée avant, et la version précédente est remise en place automatiquement si la nouvelle ne démarre pas (voir [`docs/updates.md`](docs/updates.md)).
 
 ## Architecture

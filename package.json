@@ -2,7 +2,7 @@
   "name": "containerpanel",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Self-hosted panel for managing personal Docker projects (PHP, Node.js, Static, Python)",
   "scripts": {
     "dev:api": "pnpm --filter @containerpanel/api dev",

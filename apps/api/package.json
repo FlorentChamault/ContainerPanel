@@ -2,7 +2,7 @@
   "name": "@containerpanel/api",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
@@ -16,6 +16,7 @@
     "@fastify/session": "^11.2.2",
     "@fastify/websocket": "^11",
     "better-sqlite3": "^11.10.0",
+    "croner": "^11.1.0",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.9",
     "handlebars": "^4.7.10",

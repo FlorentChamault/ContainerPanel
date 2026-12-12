@@ -1,0 +1,15 @@
+[Unit]
+Description=ContainerPanel — lecture du pare-feu et des ports ouverts
+
+# Lancé par containerpanel-firewall.path (Admin Area > Pare-feu). Lecture seule :
+# écrit l'état dans /run, lisible par le groupe du panel uniquement.
+[Service]
+Type=oneshot
+Group=containerpanel
+RuntimeDirectory=__UNIT_PREFIX__-firewall
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+# Retiré d'abord : tant qu'il existe, la path unit relancerait ce service.
+ExecStartPre=/bin/rm -f __INSTALL_DIR__/data/firewall/request
+ExecStart=__INSTALL_DIR__/scripts/firewall-status.sh
+TimeoutStartSec=30s

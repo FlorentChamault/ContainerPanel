@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
+import { CLOUD_PROVIDERS } from "@containerpanel/shared";
 import { config } from "../config.js";
 import { dockerEnv } from "../projects/dockerEnv.js";
-import type { Destination } from "./store.js";
+import { cloudImage, rcloneEnv } from "./rclone.js";
+import { type Destination, isCloud } from "./store.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -12,7 +14,7 @@ const execFileAsync = promisify(execFile);
 // pas (NoNewPrivileges) mais que le conteneur a sur ce qu'on lui monte.
 
 const CONTAINER_LABEL = `containerpanel.backup=${config.systemdUnitPrefix}`;
-const CACHE_VOLUME = `${config.systemdUnitPrefix}_restic_cache`;
+export const CACHE_VOLUME = `${config.systemdUnitPrefix}_restic_cache`;
 // Nom d'hôte fixe : celui d'un conteneur change à chaque exécution, et restic
 // s'en sert pour regrouper les snapshots et retrouver le précédent.
 const HOST = "containerpanel";
@@ -52,9 +54,12 @@ function errorMessage(err: { stderr?: string; message: string; code?: unknown },
   if (err.code === EXIT_NO_REPOSITORY) {
     return destination.type === "local"
       ? `Aucun dépôt de sauvegarde dans ${destination.path} (disque démonté ou dossier vidé ?).`
-      : "Aucun dépôt de sauvegarde à cet emplacement du bucket.";
+      : `Aucun dépôt de sauvegarde à cet emplacement${isCloud(destination) ? ` (dossier « ${destination.folder} » supprimé ?)` : " du bucket"}.`;
   }
   if (err.code === EXIT_WRONG_PASSWORD) return "Mot de passe du dépôt incorrect.";
+  if (isCloud(destination) && /invalid_grant|invalid_client|unauthorized_client|expired_access_token|invalid_access_token/.test(err.stderr ?? "")) {
+    return `${CLOUD_PROVIDERS[destination.type].label} refuse l'accès du panel (autorisation expirée ou retirée). Utilisez « Reconnecter » dans Admin Area > Backups.`;
+  }
   if (err.code === EXIT_LOCKED) return "Dépôt verrouillé par une autre opération.";
   if (destination.type === "local" && err.stderr?.includes(`bind source path does not exist: ${destination.path}`)) {
     return `Le dossier ${destination.path} n'existe pas sur le serveur (disque démonté ?). Créez-le d'abord.`;
@@ -86,6 +91,12 @@ interface RunOptions {
 // restic réessaie pendant ~15 min sur une erreur S3, même définitive (clé
 // refusée). Bien pour une sauvegarde nocturne, pas quand quelqu'un attend.
 const INTERACTIVE_TIMEOUT_MS = 30_000;
+// Google Drive et Dropbox répondent bien plus lentement, et créer un dépôt y
+// demande plus de 250 dossiers, un par un.
+const CLOUD_TIMEOUT_MS = 2 * 60_000;
+const CLOUD_INIT_TIMEOUT_MS = 10 * 60_000;
+const CLOUD_PROBE = "rclone lsf destination: --max-depth 1 --retries 1 --low-level-retries 3 >/dev/null || exit 90";
+const interactiveTimeout = (destination: Destination) => (isCloud(destination) ? CLOUD_TIMEOUT_MS : INTERACTIVE_TIMEOUT_MS);
 
 async function runRestic(
   destination: Destination,
@@ -100,11 +111,21 @@ async function runRestic(
   // `-e NOM` sans valeur : docker la lit dans son environnement, les secrets
   // n'apparaissent donc pas dans la ligne de commande (visible via ps).
   const envNames = ["RESTIC_PASSWORD", "RESTIC_PROGRESS_FPS", "RESTIC_REPOSITORY"];
+  let image = config.resticImage;
   const allMounts: Mount[] = [...mounts, { type: "volume", source: CACHE_VOLUME, target: "/cache", readonly: false }];
 
   if (destination.type === "local") {
     env.RESTIC_REPOSITORY = "/repo";
     allMounts.push({ type: "bind", source: destination.path, target: "/repo", readonly: false });
+  } else if (isCloud(destination)) {
+    image = await cloudImage();
+    env.RESTIC_REPOSITORY = `rclone:destination:${destination.folder}`;
+    // Moins de fichiers, plus gros : ces services limitent surtout leur nombre.
+    env.RESTIC_PACK_SIZE = "64";
+    env.RCLONE_LOG_LEVEL = "ERROR";
+    const rclone = rcloneEnv(destination);
+    Object.assign(env, rclone);
+    envNames.push("RESTIC_PACK_SIZE", "RCLONE_LOG_LEVEL", ...Object.keys(rclone));
   } else {
     env.RESTIC_REPOSITORY = `s3:${destination.endpoint}/${[destination.bucket, destination.prefix].filter(Boolean).join("/")}`;
     env.AWS_ACCESS_KEY_ID = destination.accessKeyId;
@@ -116,9 +137,10 @@ async function runRestic(
     }
   }
 
-  const command = shell
-    ? ["--entrypoint", "sh", config.resticImage, "-ec", shell, "sh", ...args]
-    : [config.resticImage, ...args];
+  // Avec Google Drive et Dropbox, restic réessaie longtemps un accès refusé et n'en
+  // donne pas la raison : rclone teste d'abord la connexion, en une seconde.
+  const script = isCloud(destination) ? `${CLOUD_PROBE}\n${shell ?? 'exec restic "$@"'}` : shell;
+  const command = script ? ["--entrypoint", "sh", image, "-ec", script, "sh", ...args] : [image, ...args];
 
   const containerName = `${config.systemdUnitPrefix}-restic-${randomUUID().slice(0, 8)}`;
   let timedOut = false;
@@ -169,17 +191,17 @@ async function runRestic(
 // tard, une sauvegarde doit échouer bruyamment, pas repartir de zéro.
 export async function openOrInitRepository(destination: Destination): Promise<"opened" | "created"> {
   try {
-    await runRestic(destination, ["cat", "config"], { timeoutMs: INTERACTIVE_TIMEOUT_MS });
+    await runRestic(destination, ["cat", "config"], { timeoutMs: interactiveTimeout(destination) });
     return "opened";
   } catch (err) {
     if (!(err instanceof ResticError) || err.exitCode !== EXIT_NO_REPOSITORY) throw err;
   }
-  await runRestic(destination, ["init"], { timeoutMs: INTERACTIVE_TIMEOUT_MS });
+  await runRestic(destination, ["init"], { timeoutMs: isCloud(destination) ? CLOUD_INIT_TIMEOUT_MS : INTERACTIVE_TIMEOUT_MS });
   return "created";
 }
 
 export async function checkRepository(destination: Destination): Promise<void> {
-  await runRestic(destination, ["cat", "config"], { timeoutMs: INTERACTIVE_TIMEOUT_MS });
+  await runRestic(destination, ["cat", "config"], { timeoutMs: interactiveTimeout(destination) });
 }
 
 export interface BackupSummary {
@@ -229,12 +251,12 @@ export interface ResticSnapshot {
 }
 
 export async function listSnapshots(destination: Destination, tag: string): Promise<ResticSnapshot[]> {
-  const { stdout } = await runRestic(destination, ["snapshots", "--json", "--no-lock", "--tag", tag], { timeoutMs: INTERACTIVE_TIMEOUT_MS });
+  const { stdout } = await runRestic(destination, ["snapshots", "--json", "--no-lock", "--tag", tag], { timeoutMs: interactiveTimeout(destination) });
   return JSON.parse(stdout) as ResticSnapshot[];
 }
 
 export async function dumpFile(destination: Destination, snapshotId: string, path: string): Promise<string> {
-  return (await runRestic(destination, ["dump", "--no-lock", snapshotId, path], { timeoutMs: INTERACTIVE_TIMEOUT_MS })).stdout;
+  return (await runRestic(destination, ["dump", "--no-lock", snapshotId, path], { timeoutMs: interactiveTimeout(destination) })).stdout;
 }
 
 // Restaure un sous-dossier du snapshot dans un montage. `mirror` supprime ce qui

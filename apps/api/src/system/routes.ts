@@ -11,9 +11,10 @@ import { readCaddyfile, writeCaddyfile } from "./caddyfile.js";
 import { CaddyRestartError, caddyRestartStatus, requestCaddyRestart } from "./caddyRestart.js";
 import { isDeploying } from "../projects/deploymentState.js";
 import { FILE_CHANGED, editedFile, fileVersion } from "../projects/fileVersion.js";
+import { isTaskRunning } from "../projects/tasks.js";
 import { getContainersSummary } from "./containers.js";
+import { FirewallError, firewallReport } from "./firewall.js";
 import { getSystemHealth } from "./health.js";
-import { listAllImages, pruneDanglingImages, removeImage } from "./images.js";
 import { getSshPublicKey } from "./ssh.js";
 import { UpdateRequestError, checkForUpdates, getUpdateInfo, requestUpdate } from "./updates.js";
 
@@ -86,34 +87,20 @@ export async function systemRoutes(app: FastifyInstance) {
     return service.status();
   });
 
-  app.get("/api/system/images", async () => {
-    return listAllImages();
-  });
-
-  app.post("/api/system/images/prune", async (request, reply) => {
-    try {
-      const output = await pruneDanglingImages();
-      return { output };
-    } catch (err) {
-      return reply.code(500).send({ error: `Échec du nettoyage : ${(err as Error).message}` });
-    }
-  });
-
-  app.delete("/api/system/images/:id", async (request, reply) => {
-    const { id } = request.params as { id: string };
-    try {
-      await removeImage(id);
-    } catch (err) {
-      return reply.code(409).send({ error: `Impossible de supprimer l'image (utilisée par un conteneur ?) : ${(err as Error).message}` });
-    }
-    return reply.code(204).send();
-  });
-
   app.get("/api/system/containers-summary", async (request, reply) => {
     try {
       return await getContainersSummary();
     } catch (err) {
       return reply.code(500).send({ error: `Impossible de lister les conteneurs : ${(err as Error).message}` });
+    }
+  });
+
+  app.get("/api/system/firewall", async (_request, reply) => {
+    try {
+      return await firewallReport();
+    } catch (err) {
+      if (err instanceof FirewallError) return reply.code(503).send({ error: err.message });
+      throw err;
     }
   });
 
@@ -137,6 +124,9 @@ export async function systemRoutes(app: FastifyInstance) {
     }
     if (isDeploying()) {
       return reply.code(409).send({ error: "Un service est en cours de remplacement : attendez la fin." });
+    }
+    if (isTaskRunning()) {
+      return reply.code(409).send({ error: "Une tâche planifiée est en cours : attendez la fin, ou arrêtez-la dans son projet." });
     }
     try {
       await requestUpdate();

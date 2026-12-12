@@ -8,9 +8,11 @@ import { startMetricsCollector } from "./metrics/collector.js";
 import { cleanupInterruptedRollovers } from "./projects/deployments.js";
 import { resumeDeployments } from "./projects/gitDeploy.js";
 import { migrateNestedLayout } from "./projects/paths.js";
+import { startTaskScheduler } from "./projects/tasks.js";
 import { migrateServiceRoutesToProjectCaddy } from "./proxy/migrateServiceRoutes.js";
 import { migrateProjectCaddyFiles } from "./proxy/migrateProjectCaddyFiles.js";
 import { syncCaddyImports } from "./proxy/sync.js";
+import { startStorageCleaner } from "./storage/schedule.js";
 import { startUpdateChecker } from "./system/updates.js";
 
 const app = await buildApp({ logger: true });
@@ -27,9 +29,11 @@ await cleanupInterruptedRollovers(app.log).catch((err) => app.log.warn(err, "net
 resumeDeployments(app.log);
 startMetricsCollector(app.log);
 startUpdateChecker(app.log);
+startStorageCleaner(app.log);
 startSessionPurge();
 startAuditPrune();
 await startBackupScheduler(app.log);
+await startTaskScheduler(app.log);
 
 app.listen({ port: config.apiPort, host: config.apiHost }).catch((err) => {
   app.log.error(err);

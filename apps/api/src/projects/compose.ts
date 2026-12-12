@@ -10,8 +10,16 @@ import { excludeFromGit } from "./gitExclude.js";
 
 const execFileAsync = promisify(execFile);
 
-export function execDocker(args: string[], options?: { cwd?: string }) {
+export function execDocker(args: string[], options?: { cwd?: string; maxBuffer?: number; timeout?: number }) {
   return execFileAsync("docker", args, { ...options, env: dockerEnv });
+}
+
+// La ligne utile d'un échec de docker : la dernière qui nomme une erreur, sans la
+// progression d'un téléchargement ni les adresses signées du registre.
+export function dockerError(err: unknown): string {
+  const lines = ((err as { stderr?: string }).stderr?.trim() || (err as Error).message).split("\n").filter((l) => l.trim());
+  const line = [...lines].reverse().find((l) => /^(?:docker:|error)|failed/i.test(l)) ?? lines[0] ?? "erreur inconnue";
+  return line.replace(/"?https?:\/\/\S+/g, "…").slice(0, 300);
 }
 
 export interface ComposeService {
@@ -342,14 +350,6 @@ export async function serviceRebuild(projectDir: string, serviceName: string): P
 
 export async function serviceRemove(projectDir: string, serviceName: string): Promise<void> {
   await execDocker(["compose", "rm", "-s", "-f", serviceName], { cwd: projectDir });
-}
-
-export async function serviceLogs(projectDir: string, serviceName: string, tail = 200): Promise<string> {
-  const { stdout, stderr } = await execDocker(
-    ["compose", "logs", "--tail", String(tail), serviceName],
-    { cwd: projectDir },
-  );
-  return stdout + stderr;
 }
 
 export async function serviceContainerId(projectDir: string, serviceName: string): Promise<string | null> {
