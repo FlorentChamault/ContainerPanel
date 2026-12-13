@@ -8,6 +8,7 @@ import { isBackupBusy } from "../backups/jobs.js";
 import { isCleaning } from "../storage/clean.js";
 import { db } from "../db/client.js";
 import { events } from "../db/schema.js";
+import { listSites } from "../proxy/sites.js";
 import { readCaddyfile, writeCaddyfile } from "./caddyfile.js";
 import { CaddyRestartError, caddyRestartStatus, requestCaddyRestart } from "./caddyRestart.js";
 import { isDeploying } from "../projects/deploymentState.js";
@@ -36,6 +37,14 @@ export async function systemRoutes(app: FastifyInstance) {
 
   app.get("/api/system/ssh-key", async () => {
     return { publicKey: getSshPublicKey() };
+  });
+
+  app.get("/api/system/caddy/sites", async (_request, reply) => {
+    try {
+      return await listSites();
+    } catch (err) {
+      return reply.code(502).send({ error: (err as Error).message });
+    }
   });
 
   app.get("/api/system/caddyfile", async (request, reply) => {

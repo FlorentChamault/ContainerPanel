@@ -985,3 +985,16 @@ export interface FirewallReport {
   ports: ListeningPort[];
   checkedAt: string;
 }
+
+// --- Sites servis par Caddy (Admin Area > Caddy) ---
+
+export interface CaddySite {
+  host: string;
+  https: boolean;
+  // Adresses des reverse_proxy, avec le résultat d'une connexion à l'instant.
+  upstreams: { address: string; up: boolean }[];
+  redirect: string | null;
+  files: boolean;
+  // Fin de validité du certificat présenté ; null : pas de HTTPS, ou aucun certificat.
+  certificateExpiresAt: string | null;
+}

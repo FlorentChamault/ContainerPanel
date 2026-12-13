@@ -30,7 +30,7 @@ export async function pingCaddyAdmin(timeoutMs = 2000): Promise<void> {
 }
 
 export interface AdaptedConfig {
-  apps?: { http?: { servers?: Record<string, { routes?: unknown[] }> } };
+  apps?: { http?: { https_port?: number; servers?: Record<string, { routes?: unknown[] }> } };
   [key: string]: unknown;
 }
 
@@ -70,4 +70,8 @@ export async function activeRequests(port: number): Promise<number | null> {
   const upstreams = (await res.json()) as { address: string; num_requests: number }[];
   const matching = upstreams.filter((u) => ["127.0.0.1", "localhost", "[::1]"].some((h) => u.address === `${h}:${port}`));
   return matching.length > 0 ? matching.reduce((n, u) => n + u.num_requests, 0) : null;
+}
+
+export async function readLiveConfig(): Promise<AdaptedConfig> {
+  return ((await (await caddyFetch("/config/")).json()) as AdaptedConfig | null) ?? {};
 }

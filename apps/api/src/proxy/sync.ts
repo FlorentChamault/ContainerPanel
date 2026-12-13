@@ -98,11 +98,22 @@ export function redirectPorts(changes: Map<number, number | null>): Promise<Set<
 }
 
 // Valide (via /adapt — rien n'est écrit si la config est invalide), persiste
-// le Caddyfile principal puis bascule la config vivante via /load.
+// le Caddyfile principal puis bascule la config vivante via /load. /adapt ne
+// vérifie que la syntaxe : un port déjà pris ou un fichier de log impossible à
+// ouvrir n'apparaissent qu'au /load. Caddy garde alors sa config en mémoire, et
+// on remet l'ancienne sur le disque : sinon il ne redémarrerait pas.
 async function applyMainCaddyfile(content: string): Promise<void> {
   const adapted = await adaptCaddyfile(content);
+  const previous = readFileSync(config.caddyfilePath, "utf-8");
   writeFileSync(config.caddyfilePath, content);
-  await loadFullConfig(applyRedirects(adapted, new Set()) as AdaptedConfig);
+  try {
+    await loadFullConfig(applyRedirects(adapted, new Set()) as AdaptedConfig);
+  } catch (err) {
+    // Imports recalculés : l'ancien bloc peut citer un projet supprimé ou déplacé
+    // depuis, et un import vers un fichier absent bloque aussi le démarrage.
+    writeFileSync(config.caddyfilePath, withProjectImports(previous));
+    throw err;
+  }
 }
 
 // Régénère le bloc d'imports du Caddyfile principal et recharge Caddy —
